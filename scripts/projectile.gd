@@ -10,6 +10,7 @@ const MAX_TURN_RATE := deg_to_rad(30.0)
 const PROJECTILE_RADIUS := 3.2  ## 实体弹自身体积半径（扫掠胶囊半径）
 const BEAM_RADIUS := 2.0        ## 光束体积半径
 const BEAM_TICK := 0.1          ## 持续弹道伤害结算间隔（秒）
+const BEAM_TIME_EPS := 1e-9     ## 累计时间落在 tick 边界时的浮点误差（秒）
 const INSTANT_TRACE_TIME := 0.12  ## 瞬间弹道射线残影时长
 const PIERCE_ATTENUATION := 0.8  ## 穿透/扫描命中多个敌人时每次命中的伤害衰减系数
 const CHAIN_RADIUS_U := 8.0  ## 连携搜索半径（U），乘以塔的 cell_size 换算为世界距离
@@ -45,8 +46,9 @@ var _hit_ids: Array[int] = []
 var _enemies_provider: Callable
 var _start_pos := Vector3.ZERO
 var _prev_pos := Vector3.ZERO
+var _pierce_distance := 0.0
 var _hit_count := 0
-var _beam_tick := 0.0
+var _beam_ticks := 0
 var _beam_elapsed := 0.0
 var _trace_elapsed := 0.0
 var _finished := false
@@ -134,18 +136,18 @@ func _try_hit_nearby() -> bool:
 
 func _update_piercing(delta: float) -> void:
 	## 直线贯穿：不追踪，扫掠体积依次命中路径上的敌人并逐次衰减伤害。
-	_lifetime -= delta
-	if _lifetime <= 0.0:
-		_finish()
-		return
 	_prev_pos = global_position
-	global_position += _direction * speed * delta
-	_face_direction()
-	if _start_pos.distance_to(global_position) > max_range:
+	# 跨过射程或寿命终点的帧仍要扫过终点以内的最后一段。
+	_pierce_distance = minf(max_range, _pierce_distance + speed * minf(delta, _lifetime))
+	_lifetime -= delta
+	global_position = _start_pos + _direction * _pierce_distance
+	if _enemies_provider.is_valid():
+		_sweep_piercing()
+	if _pierce_distance >= max_range or _lifetime <= 0.0:
 		_finish()
-		return
-	if not _enemies_provider.is_valid():
-		return
+
+
+func _sweep_piercing() -> void:
 	var candidates: Array[Dictionary] = []
 	for enemy in _enemies_provider.call():
 		if not is_instance_valid(enemy) or _hit_ids.has(enemy.get_instance_id()):
@@ -198,23 +200,26 @@ func _update_trace(delta: float) -> void:
 
 func _update_beam(delta: float) -> void:
 	## 持续弹道：按 tick 结算伤害；目标死亡、超距或超时即结束。
-	_beam_elapsed += delta
 	if target == null or not is_instance_valid(target) or float(target.get("health")) <= 0.0:
 		_finish()
 		return
 	var end_point: Vector3 = target.get_center()
-	if global_position.distance_to(end_point) > max_range or _beam_elapsed >= beam_duration:
+	if global_position.distance_to(end_point) > max_range:
 		_finish()
 		return
 	_update_beam_visual(end_point)
-	_beam_tick += delta
-	while _beam_tick >= BEAM_TICK and not _finished:
-		_beam_tick -= BEAM_TICK
+	# 按实际存续时间结算完整 tick，包括恰好落在持续时间终点的一次。
+	_beam_elapsed = minf(_beam_elapsed + delta, beam_duration)
+	var ticks_due := floori((_beam_elapsed + BEAM_TIME_EPS) / BEAM_TICK)
+	while _beam_ticks < ticks_due and not _finished:
+		_beam_ticks += 1
 		if HitVolume.segment_hits(global_position, end_point, target, BEAM_RADIUS):
 			_apply_hit_effects(target, BEAM_TICK, false)
 			if float(target.get("health")) <= 0.0:
 				_finish()
 				return
+	if _beam_elapsed + BEAM_TIME_EPS >= beam_duration:
+		_finish()
 
 
 func _resolve_hit(enemy: Node3D, damage_scale: float) -> void:

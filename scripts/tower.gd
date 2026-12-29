@@ -459,10 +459,9 @@ func get_fixed_dir_name() -> String:
 
 
 func _target_score(enemy: Node3D, origin: Vector3, distance: float, fixed_dir: Vector3) -> float:
-	var progress := float(enemy.get_progress())
 	match target_strategy:
 		TARGET_LAST:
-			return -progress
+			return -float(enemy.get_progress())
 		TARGET_STRONGEST:
 			return float(enemy.health) + float(enemy.shield)
 		TARGET_NEAREST:
@@ -473,9 +472,7 @@ func _target_score(enemy: Node3D, origin: Vector3, distance: float, fixed_dir: V
 				return -INF
 			if to_enemy.normalized().dot(fixed_dir) < FIXED_DIR_DOT_MIN:
 				return -INF
-			return progress
-		_:
-			return progress
+	return float(enemy.get_progress())
 
 
 func _find_target() -> Node3D:
@@ -492,13 +489,15 @@ func _find_target() -> Node3D:
 			continue
 		if enemy.has_trait("stealth") and distance > STEALTH_REVEAL_RANGE_U * _cell_size:
 			continue
-		if not (enemy.has_trait("flying") and range_shape == "cylinder"):
-			if not _los_checker.call(origin, target_center, enemy.has_trait("flying")):
-				continue
 		var score := _target_score(enemy, origin, distance, fixed_dir)
-		if score > best_score:
-			best_score = score
-			best = enemy
+		# 只有能胜过当前可见目标的候选才需要检测遮挡，同分保留先遇到的敌人。
+		if score <= best_score:
+			continue
+		var flying: bool = enemy.has_trait("flying")
+		if not (flying and range_shape == "cylinder") and not _los_checker.call(origin, target_center, flying):
+			continue
+		best_score = score
+		best = enemy
 	return best
 
 
