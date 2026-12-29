@@ -9,6 +9,7 @@ const U := GameData.U
 const HERO_TOWER_WAVE_INTERVAL := 2  ## 与 level.gd 保持一致：每 2 波 +1 次英雄塔部署
 
 var _host: Node
+var _enemy_specs := GameData.build_enemies()
 var _pending_wave_reward := 0
 
 
@@ -68,8 +69,7 @@ func _spawn_enemy(
 	start_distance: float = 0.0,
 	path_override: Path3D = null
 ) -> void:
-	var enemies_cfg: Dictionary = GameData.build_enemies()
-	var spec: Dictionary = (enemies_cfg.get(enemy_id, enemies_cfg["basic_white"]) as Dictionary).duplicate(true)
+	var spec: Dictionary = (_enemy_specs.get(enemy_id, _enemy_specs["basic_white"]) as Dictionary).duplicate(true)
 	var stat_mul := FlowLines.enemy_stat_multiplier(_host._flow_line, _host._wave_index)
 	if stat_mul > 1.0:
 		spec["max_health"] = float(spec.get("max_health", 0.0)) * stat_mul
@@ -142,7 +142,6 @@ func _check_result() -> void:
 	if _host._lives <= 0:
 		_finish_game("失败：生命耗尽", false)
 	elif _host._wave_index >= _host._level_cfg["waves"].size() and not _host._wave_active and _host._spawn_queue.is_empty() and _host._enemies.is_empty():
-		_host._save.record_clear()
 		_finish_game("胜利：守住了全部波次", true)
 
 
@@ -150,12 +149,16 @@ func _finish_game(text: String, victory: bool) -> void:
 	_host._game_over = true
 	_host._spawn_queue.clear()
 	var settlement: Dictionary = {}
-	if _host._mission_tracker != null:
-		settlement = _host._mission_tracker.settle(victory)
+	# 试玩只展示结果，不能写入正式图鉴、任务、通关记录或清除局内进度。
+	if not _host._is_custom_level:
+		if victory:
+			_host._save.record_clear()
+		if _host._mission_tracker != null:
+			settlement = _host._mission_tracker.settle(victory)
+		if victory:
+			_host._save.clear_game_state()
 	_host._ui.finish_game_ui(text, victory, settlement)
 	_host._play("win" if victory else "lose")
-	if victory:
-		_host._save.clear_game_state()
 	_host._update_wave_button()
 
 

@@ -514,6 +514,13 @@ func _test_flow_lines() -> void:
 		" flow_hud=", lvl._ui._bonus_label.text)
 	lvl.queue_free()
 	await get_tree().process_frame
+	var same_line := SaveManager.has_game_state("0.0")
+	SaveManager.set_flow_line("challenge")
+	var other_line := SaveManager.has_game_state("0.0")
+	var other_continue := SaveManager.latest_game_state()
+	SaveManager.set_flow_line("incremental")
+	print("FLOW_SAVE same=", same_line, " other=", other_line,
+		" continue_hidden=", other_continue.is_empty(), " restored=", SaveManager.latest_game_state())
 	SaveManager.set_flow_line("normal")
 
 

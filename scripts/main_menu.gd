@@ -16,14 +16,14 @@ const EDITOR_SCENE := "res://scenes/level_editor.tscn"
 
 
 func _ready() -> void:
-	DisplaySettings.apply(get_viewport(), SaveManager.load_data())
+	var data := SaveManager.load_data()
+	DisplaySettings.apply(get_viewport(), data)
 	start_button.pressed.connect(_on_start_pressed)
 	codex_button.pressed.connect(_on_codex_pressed)
 	settings_button.pressed.connect(_on_settings_pressed)
 	quit_button.pressed.connect(_on_quit_pressed)
 	editor_button.pressed.connect(_on_editor_pressed)
-	var last_id := SaveManager.latest_game_state()
-	if last_id != "" and SaveManager.has_game_state(last_id):
+	if not SaveManager.latest_game_state(data).is_empty():
 		var cont := Button.new()
 		cont.text = "继续游戏"
 		cont.custom_minimum_size = Vector2(320, 56)
@@ -37,7 +37,7 @@ func _ready() -> void:
 
 func _on_continue_pressed() -> void:
 	var level_id := SaveManager.latest_game_state()
-	if level_id == "" or not SaveManager.has_game_state(level_id):
+	if level_id.is_empty():
 		return
 	SaveManager.request_load(level_id)
 	get_tree().change_scene_to_file("res://scenes/level_%s.tscn" % level_id.replace(".", "_"))

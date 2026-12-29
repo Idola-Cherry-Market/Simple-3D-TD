@@ -12,6 +12,7 @@ const SAVE_VERSION := 7  ## 存档结构版本；新增字段或调整字段含�
 const SPEED_OPTION_COUNT := 3
 
 static var _path_override := ""  ## 测试专用路径覆盖，避免冒烟测试清空玩家真实存档
+static var _tower_specs := GameData.build_towers()  # 清洗存档时只读，所有塔共用一份路线表。
 
 const DEFAULT_SETTINGS := {
 	"master_volume": 0.7,
@@ -110,7 +111,7 @@ static func _migrate(raw: Dictionary) -> Dictionary:
 			if seen is Array:
 				for raw_id in seen:
 					var tid := str(raw_id)
-					if GameData.build_towers().has(tid) and not inherited.has(tid):
+					if _tower_specs.has(tid) and not inherited.has(tid):
 						inherited.append(tid)
 			data["unlocked_towers"] = inherited
 		version = 6
@@ -180,13 +181,12 @@ static func normalize_data(raw: Dictionary) -> Dictionary:
 				cleared.append(level_id)
 	result["cleared_levels"] = cleared
 
-	var towers_cfg: Dictionary = GameData.build_towers()
 	var unlocked_towers: Array = []
 	var raw_towers = raw.get("codex_towers", [])
 	if raw_towers is Array:
 		for raw_id in raw_towers:
 			var tower_id := str(raw_id)
-			if towers_cfg.has(tower_id) and not unlocked_towers.has(tower_id):
+			if _tower_specs.has(tower_id) and not unlocked_towers.has(tower_id):
 				unlocked_towers.append(tower_id)
 	result["codex_towers"] = unlocked_towers
 
@@ -207,11 +207,11 @@ static func normalize_data(raw: Dictionary) -> Dictionary:
 	if raw_unlocked is Array:
 		for raw_tid in raw_unlocked:
 			var tid := str(raw_tid)
-			if towers_cfg.has(tid) and not available_towers.has(tid):
+			if _tower_specs.has(tid) and not available_towers.has(tid):
 				available_towers.append(tid)
 	for mid in completed_missions:
 		for tid in MissionData.reward_unlocks(known_missions[mid].get("reward", {})):
-			if towers_cfg.has(str(tid)) and not available_towers.has(str(tid)):
+			if _tower_specs.has(str(tid)) and not available_towers.has(str(tid)):
 				available_towers.append(str(tid))
 	result["unlocked_towers"] = available_towers
 
@@ -301,14 +301,13 @@ static func normalize_game_state(state: Dictionary) -> Dictionary:
 
 static func normalize_tower_state(raw: Dictionary) -> Dictionary:
 	## 校验单座塔的存档：未知塔丢弃；路线等级按动态升级限制裁剪，角色名额超限时回退默认角色。
-	var towers_cfg: Dictionary = GameData.build_towers()
 	var tower_id := str(raw.get("tower_id", ""))
-	if not towers_cfg.has(tower_id):
+	if not _tower_specs.has(tower_id):
 		return {}
 	var anchor_raw = raw.get("anchor", [])
 	if not (anchor_raw is Array) or anchor_raw.size() < 2:
 		return {}
-	var spec: Dictionary = towers_cfg[tower_id]
+	var spec: Dictionary = _tower_specs[tower_id]
 	var routes: Array = spec["routes"]
 	var default_roles: Array = GameData.DEFAULT_ROUTE_ROLES
 	var levels_raw = raw.get("route_levels", [])
@@ -424,9 +423,10 @@ static func record_tower(data: Dictionary, tower_id: String) -> void:
 static func record_enemy(data: Dictionary, enemy_id: String, killed: bool = false) -> void:
 	var seen: Dictionary = data.get("codex_enemies", {})
 	var entry: Dictionary = seen.get(enemy_id, {"seen": 0, "killed": 0})
-	entry["seen"] = int(entry.get("seen", 0)) + 1
 	if killed:
 		entry["killed"] = int(entry.get("killed", 0)) + 1
+	else:
+		entry["seen"] = int(entry.get("seen", 0)) + 1
 	seen[enemy_id] = entry
 	data["codex_enemies"] = seen
 
@@ -514,8 +514,10 @@ static func unlock_towers(tower_ids: Array) -> void:
 	save_data(data)
 
 
-static func save_game_state(level_id: String, state: Dictionary) -> void:
-	var data := load_data()
+static func save_game_state(level_id: String, state: Dictionary, data: Dictionary = {}) -> void:
+	## 关卡可传入已合并图鉴和设置的快照，让统计与进度一次落盘。
+	if data.is_empty():
+		data = load_data()
 	var states: Dictionary = data.get("game_states", {})
 	states[level_id] = normalize_game_state(state)
 	data["game_states"] = states
@@ -523,15 +525,18 @@ static func save_game_state(level_id: String, state: Dictionary) -> void:
 	save_data(data)
 
 
-static func load_game_state(level_id: String) -> Dictionary:
-	var data := load_data()
+static func load_game_state(level_id: String, data: Dictionary = {}) -> Dictionary:
+	if data.is_empty():
+		data = load_data()
 	var states: Dictionary = data.get("game_states", {})
 	var state = states.get(level_id, {})
-	return state if state is Dictionary else {}
+	if not (state is Dictionary) or state.get("flow_line", FlowLines.DEFAULT_ID) != get_flow_line(data):
+		return {}
+	return state
 
 
-static func has_game_state(level_id: String) -> bool:
-	return not load_game_state(level_id).is_empty()
+static func has_game_state(level_id: String, data: Dictionary = {}) -> bool:
+	return not load_game_state(level_id, data).is_empty()
 
 
 static func clear_game_state(level_id: String) -> void:
@@ -544,8 +549,11 @@ static func clear_game_state(level_id: String) -> void:
 	save_data(data)
 
 
-static func latest_game_state() -> String:
-	return str(load_data().get("last_game_state", ""))
+static func latest_game_state(data: Dictionary = {}) -> String:
+	if data.is_empty():
+		data = load_data()
+	var level_id := str(data.get("last_game_state", ""))
+	return level_id if has_game_state(level_id, data) else ""
 
 
 static func request_load(level_id: String) -> void:

@@ -40,6 +40,7 @@ func _ready() -> void:
 	_selected_id = str(ids[0]) if not ids.is_empty() else ""
 	_build_ui()
 	_refresh_level_buttons()
+	_refresh_bonus()
 	_select_level(_selected_id)
 
 
@@ -237,21 +238,20 @@ func _refresh_level_buttons() -> void:
 	_level_buttons.clear()
 	var cleared: Array = _save_data.get("cleared_levels", [])
 	var completed: Array = _save_data.get("completed_missions", [])
-	var flow_id := SaveManager.get_flow_line(_save_data)
 	for id in LevelData.level_ids():
 		var cfg: Dictionary = _levels[id]
-		var total := MissionData.missions_for_level(str(id)).size()
+		var missions := MissionData.missions_for_level(str(id))
 		var done := 0
-		for m in MissionData.missions_for_level(str(id)):
+		for m in missions:
 			if completed.has(str(m["id"])):
 				done += 1
 		var suffix := "   ✓ 已通关" if cleared.has(id) else ""
-		var state := SaveManager.load_game_state(str(id))
-		if not state.is_empty() and str(state.get("flow_line", FlowLines.DEFAULT_ID)) == flow_id:
+		if SaveManager.has_game_state(str(id), _save_data):
 			suffix += "   ● 有存档"
-		suffix += "   任务 %d/%d" % [done, total]
+		suffix += "   任务 %d/%d" % [done, missions.size()]
 		var btn := _make_button(str(cfg["name"]) + suffix, 300, 52, 18)
 		btn.tooltip_text = str(cfg["desc"])
+		btn.set_pressed(id == _selected_id)
 		var level_id := str(id)
 		btn.pressed.connect(func(): _select_level(level_id))
 		_level_list.add_child(btn)
@@ -290,7 +290,6 @@ func _select_level(level_id: String) -> void:
 			str(RoundGroups.get_group(group_id).get("name", group_id)), r[0], r[1]]
 	_stats_label.text = stats
 	_refresh_missions()
-	_refresh_bonus()
 
 
 func _refresh_missions() -> void:
@@ -339,27 +338,27 @@ func _refresh_bonus() -> void:
 	for tid in bonus.get("unlock_towers", [MissionData.DEFAULT_TOWER]):
 		unlocked_names.append(MissionData.tower_name(str(tid)))
 	_unlocked_label.text = "已解锁：" + " / ".join(unlocked_names)
-	_refresh_level_buttons()
-	_refresh_missions()
 
 
 func _on_flow_selected(flow_id: String) -> void:
 	SaveManager.set_flow_line(flow_id)
 	_save_data = SaveManager.load_data()
+	_refresh_level_buttons()
 	_refresh_bonus()
+	_refresh_missions()
 
 
 func _on_degree_changed(value: float) -> void:
 	SaveManager.set_bonus_degree(int(round(value)))
 	_save_data = SaveManager.load_data()
 	_refresh_bonus()
+	_refresh_missions()
 
 
 func _on_enter_pressed() -> void:
 	if _selected_id.is_empty():
 		return
-	var state := SaveManager.load_game_state(_selected_id)
-	if not state.is_empty() and str(state.get("flow_line", FlowLines.DEFAULT_ID)) == SaveManager.get_flow_line(_save_data):
+	if SaveManager.has_game_state(_selected_id, _save_data):
 		SaveManager.request_load(_selected_id)
 	get_tree().change_scene_to_file("res://scenes/level_%s.tscn" % _selected_id.replace(".", "_"))
 

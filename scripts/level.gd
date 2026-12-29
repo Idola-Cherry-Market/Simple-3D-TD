@@ -163,7 +163,7 @@ func _ready() -> void:
 	add_child(_save)
 	_save.setup(self)
 
-	if SaveManager.consume_pending_load() == level_id:
+	if not _is_custom_level and SaveManager.consume_pending_load() == level_id:
 		_save.load_game()
 
 

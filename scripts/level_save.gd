@@ -38,9 +38,9 @@ func save_game(show_notice: bool = false) -> void:
 			"completed_missions", "unlocked_towers", "bonus_config", "flow_line"]:
 		if _host._save_data.has(key):
 			latest[key] = _host._save_data[key]
-	SaveManager.save_data(latest)
 	_host._save_data = latest
 	if _host._game_over:
+		SaveManager.save_data(latest)
 		if show_notice:
 			_host._show_notice("本局已结束，无法保存")
 		return
@@ -73,7 +73,7 @@ func save_game(show_notice: bool = false) -> void:
 		"hero_tower_charges": _host._hero_tower_charges,
 		"flow_line": _host._flow_line,
 		"towers": towers_state
-	})
+	}, latest)
 	if show_notice:
 		_host._show_notice("已保存进度")
 
