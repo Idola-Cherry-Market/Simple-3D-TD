@@ -120,7 +120,8 @@ func _ready() -> void:
 	var resume := _resume_state
 	_resume_state = {}
 	if not resume.is_empty():
-		_ui.load_cfg(resume.get("cfg", CustomLevelStore.default_cfg()))
+		_ui.load_cfg(resume.get("cfg", CustomLevelStore.default_cfg()),
+			str(resume.get("opened_file_id", "")))
 		_support_voxels = EditorSupport.array_to_voxels(resume.get("support", []))
 		_round_group_id = str(resume.get("round_group_id", RoundGroups.DEFAULT_ID))
 		_round_start = int(resume.get("round_start", 1))
@@ -242,9 +243,9 @@ func _view_focus() -> Vector3:
 	return LevelData.terrain_bounds(_level_cfg).get_center()
 
 
-func load_editor_cfg(p_cfg: Dictionary) -> void:
+func load_editor_cfg(p_cfg: Dictionary, opened_file_id: String = "") -> void:
 	## UI 载入新地图/模板/新建/导入的统一入口：清空撤销重做、重置支撑脚手架与交互状态并设为干净基线。
-	_ui.load_cfg(p_cfg)
+	_ui.load_cfg(p_cfg, opened_file_id)
 	_last_ui_load_serial = _ui.get_load_serial()
 	_history.clear()
 	_future.clear()
@@ -278,6 +279,7 @@ func save_resume_state() -> void:
 	## 进入试玩前保存编辑现场（配置、支撑、历史栈、相机姿态），供试玩返回时原样恢复。
 	_resume_state = {
 		"cfg": _ui.get_cfg().duplicate(true),
+		"opened_file_id": _ui.get_opened_file_id(),
 		"support": EditorSupport.voxels_to_array(_support_voxels),
 		"round_group_id": _round_group_id,
 		"round_start": _round_start,
@@ -332,7 +334,8 @@ func _snapshot() -> Dictionary:
 
 
 func _restore_snapshot(snap: Dictionary) -> void:
-	_ui.load_cfg(snap.get("cfg", {}))
+	# 撤销只回退编辑内容，不能改变最后实际打开或写入的文件。
+	_ui.load_cfg(snap.get("cfg", {}), _ui.get_opened_file_id())
 	_last_ui_load_serial = _ui.get_load_serial()
 	_support_voxels = EditorSupport.array_to_voxels(snap.get("support", []))
 	_round_group_id = str(snap.get("round_group_id", RoundGroups.DEFAULT_ID))

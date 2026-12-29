@@ -59,12 +59,17 @@ func setup(p_host: Node) -> void:
 	refresh_saved_levels()
 
 
-func load_cfg(p_cfg: Dictionary) -> void:
+func load_cfg(p_cfg: Dictionary, opened_file_id: String = "") -> void:
 	cfg = p_cfg.duplicate(true)
 	_load_serial += 1
-	_opened_file_id = str(cfg.get("id", ""))
+	# 文件来源与编辑中的地图 ID 独立，模板和新建地图尚无来源文件。
+	_opened_file_id = opened_file_id
 	_ground_count_cache = VoxelOps.voxel_count(cfg)
 	_refresh_all()
+
+
+func get_opened_file_id() -> String:
+	return _opened_file_id
 
 
 func get_load_serial() -> int:
@@ -842,9 +847,9 @@ func _open_saved_now(id: String) -> void:
 		set_status("读取关卡失败：" + id, true)
 		return
 	if _host != null and _host.has_method("load_editor_cfg"):
-		_host.load_editor_cfg(loaded)
+		_host.load_editor_cfg(loaded, id)
 	else:
-		load_cfg(loaded)
+		load_cfg(loaded, id)
 		_notify_changed()
 	set_status("已打开：" + id)
 
@@ -862,24 +867,14 @@ func _delete_saved_now(id: String) -> void:
 	if not CustomLevelStore.delete_level(id):
 		set_status("删除失败：" + id, true)
 		return
+	if id == _opened_file_id:
+		_opened_file_id = ""
 	refresh_saved_levels()
 	set_status("已删除：" + id)
 
 
 func _on_export_pressed() -> void:
-	var errors := CustomLevelStore.validate(cfg, LevelData.MAX_GROUND_DISTANCE_CELLS)
-	if not errors.is_empty():
-		set_status("导出失败：" + errors[0], true)
-		return
-	var path := CustomLevelStore.id_to_file(str(cfg["id"]))
-	if CustomLevelStore.save_cfg(cfg):
-		_opened_file_id = str(cfg["id"])
-		refresh_lists()
-		if _host != null and _host.has_method("mark_saved"):
-			_host.mark_saved()
-		set_status("已导出地图文件：" + path)
-	else:
-		set_status("导出失败：ID 非法或无法写入", true)
+	save_current(true)
 
 
 func _ensure_file_dialog() -> FileDialog:
@@ -942,38 +937,42 @@ func _import_from_path(path: String) -> void:
 	if loaded.is_empty():
 		set_status("导入失败：文件无效或校验未通过 " + path.get_file(), true)
 		return
+	var id := str(loaded["id"])
 	if _host != null and _host.has_method("load_editor_cfg"):
-		_host.load_editor_cfg(loaded)
+		_host.load_editor_cfg(loaded, id)
 	else:
-		load_cfg(loaded)
+		load_cfg(loaded, id)
 		_notify_changed()
 	refresh_lists()
 	set_status("已导入地图文件：" + CustomLevelStore.id_to_file(str(cfg["id"])))
 
 
-func save_current() -> bool:
-	## 保存当前地图；若目标是本图之外已存在的同名文件则先弹覆盖确认。
+func save_current(as_export: bool = false) -> bool:
+	## 保存和导出写入同一目标，共用校验与覆盖确认。
 	var errors := CustomLevelStore.validate(cfg, LevelData.MAX_GROUND_DISTANCE_CELLS)
 	if not errors.is_empty():
-		set_status("保存失败：" + errors[0], true)
+		set_status(("导出失败：" if as_export else "保存失败：") + errors[0], true)
 		return false
 	var id := str(cfg.get("id", ""))
 	if id != _opened_file_id and FileAccess.file_exists(CustomLevelStore.id_to_file(id)):
 		request_confirmation("已存在同名地图「%s」，确定用当前内容覆盖它吗？" % id,
-			func(): _write_current_save())
+			_write_current_save.bind(id, as_export))
 		return true
-	return _write_current_save()
+	return _write_current_save(id, as_export)
 
 
-func _write_current_save() -> bool:
-	if not CustomLevelStore.save_cfg(cfg):
-		set_status("保存失败：ID 非法或无法写入", true)
+func _write_current_save(id: String, as_export: bool) -> bool:
+	if id != str(cfg.get("id", "")):
+		set_status("地图 ID 已更改，请重新保存或导出", true)
 		return false
-	_opened_file_id = str(cfg["id"])
+	if not CustomLevelStore.save_cfg(cfg):
+		set_status(("导出失败：" if as_export else "保存失败：") + "ID 非法或无法写入", true)
+		return false
+	_opened_file_id = id
 	refresh_lists()
 	if _host != null and _host.has_method("mark_saved"):
 		_host.mark_saved()
-	set_status("已保存：" + str(cfg["id"]))
+	set_status("已导出地图文件：" + CustomLevelStore.id_to_file(id) if as_export else "已保存：" + id)
 	return true
 
 

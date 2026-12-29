@@ -305,10 +305,10 @@ static func default_cfg() -> Dictionary:
 
 
 static func _unique_id(prefix: String) -> String:
-	var existing := list_ids()
+	# 由文件系统判断大小写等价性，避免 Windows 上 Foo.json 被 foo 覆盖。
 	var candidate := prefix
 	var n := 1
-	while existing.has(candidate) or not is_valid_id(candidate):
+	while not is_valid_id(candidate) or FileAccess.file_exists(id_to_file(candidate)):
 		n += 1
 		candidate = "%s_%d" % [prefix, n]
 	return candidate
@@ -359,7 +359,7 @@ static func validate(cfg: Dictionary,
 			errors.append("路径首段必须是水平直线，且长度为正（出生区按首段方向生成）")
 		var last: Vector3 = path[path.size() - 1]
 		var prev: Vector3 = path[path.size() - 2]
-		if Vector2(last.x - prev.x, last.z - prev.z).length() < 0.01:
+		if absf(last.y - prev.y) > 0.01 or Vector2(last.x - prev.x, last.z - prev.z).length() < 0.01:
 			errors.append("路径末段必须是水平直线（终点区按末段方向生成）")
 		for i in range(1, path.size()):
 			if Vector3(path[i]).distance_to(Vector3(path[i - 1])) < 0.01:

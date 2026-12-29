@@ -130,7 +130,8 @@ static func build_levels() -> Dictionary:
 static func _path_polylines(cfg: Dictionary) -> Array:
 	## 主路径（含终点 1×3 延伸）+ 旧出生格汇入线 + 编辑器放置的方向物件覆盖线段。
 	var polylines: Array = []
-	var pts: Array = cfg.get("path", [])
+	# 终点延伸只用于裁剪和平台排除，不能追加到关卡的真实路径上。
+	var pts: Array = cfg.get("path", []).duplicate()
 	if pts.size() >= 2:
 		var a: Vector3 = pts[pts.size() - 2]
 		var b: Vector3 = pts[pts.size() - 1]
@@ -234,7 +235,7 @@ static func ground_voxels(cfg: Dictionary, max_distance: float = -1.0) -> Array[
 	var voxels: Array[Vector3i] = []
 	var seen := {}
 	var limit := ground_distance_limit if max_distance < 0.0 else max_distance
-	var clip := limit < INF and _has_path_segments(cfg)
+	var segments := _path_segments_in_cells(cfg) if limit < INF else PackedVector3Array()
 	for box in cfg["ground"]:
 		var bx := int(box["x"]); var by := int(box["y"]); var bz := int(box["z"])
 		for x in range(bx, bx + int(box["w"])):
@@ -243,17 +244,27 @@ static func ground_voxels(cfg: Dictionary, max_distance: float = -1.0) -> Array[
 					var voxel := Vector3i(x, y, z)
 					if seen.has(voxel):
 						continue
-					if not clip or _distance_to_path_cells(
-							Vector3(float(x) + 0.5, float(y) + 0.5, float(z) + 0.5), cfg) \
-							<= limit:
+					if segments.is_empty() or _within_path_distance(
+							Vector3(float(x) + 0.5, float(y) + 0.5, float(z) + 0.5), segments, limit):
 						seen[voxel] = true
 						voxels.append(voxel)
 	return voxels
 
 
-static func _has_path_segments(cfg: Dictionary) -> bool:
+static func _path_segments_in_cells(cfg: Dictionary) -> PackedVector3Array:
+	## 每次裁剪只构建一次折线。按起点、终点成对存储，避免连接不同折线。
+	var segments := PackedVector3Array()
 	for pts in _path_polylines(cfg):
-		if pts.size() >= 2:
+		for i in range(pts.size() - 1):
+			segments.append(pts[i] / U)
+			segments.append(pts[i + 1] / U)
+	return segments
+
+
+static func _within_path_distance(p: Vector3, segments: PackedVector3Array, limit: float) -> bool:
+	## 任一线段在裁剪距离内即可保留，无需遍历剩余线段求最小值。
+	for i in range(0, segments.size(), 2):
+		if _distance_to_segment_3d(p, segments[i], segments[i + 1]) <= limit:
 			return true
 	return false
 
@@ -270,17 +281,6 @@ static func ground_cells(cfg: Dictionary) -> Array[Vector2i]:
 			seen[cell] = true
 			cells.append(cell)
 	return cells
-
-
-static func _distance_to_path_cells(p: Vector3, cfg: Dictionary) -> float:
-	## 格坐标系下点到路径折线的最短三维距离。
-	var best := INF
-	for pts in _path_polylines(cfg):
-		for i in range(pts.size() - 1):
-			var a: Vector3 = pts[i] / U
-			var b: Vector3 = pts[i + 1] / U
-			best = minf(best, _distance_to_segment_3d(p, a, b))
-	return best
 
 
 static func _distance_to_segment_3d(p: Vector3, a: Vector3, b: Vector3) -> float:

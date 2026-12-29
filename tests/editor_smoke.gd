@@ -60,6 +60,33 @@ func _check_purple_geometry(mn: Vector3i, mx: Vector3i) -> void:
 		" expect=12")
 
 
+func _check_ground_clipping(template: Dictionary) -> void:
+	# 旧折线从 x=0 到 x=1 格，裁剪时仅延伸到 x=2 格；反复查询不能移动终点。
+	var cfg := template.duplicate(true)
+	cfg["ground"] = [{"x": 0, "y": -1, "z": 0, "w": 10, "h": 1, "d": 1}]
+	cfg["path"] = [Vector3.ZERO, Vector3.RIGHT * LevelData.U]
+	var original: Array = cfg["path"].duplicate()
+	var limit := LevelData.MAX_GROUND_DISTANCE_CELLS
+	var kept := LevelData.ground_voxels(cfg, limit)
+	var errors := CustomLevelStore.validate(cfg, limit)
+	LevelData.path_covered_cells(cfg)
+	var repeated := LevelData.ground_voxels(cfg, limit)
+	print("GROUND_CLIP_REPEAT path_unchanged=", cfg["path"] == original,
+		" stable=", kept == repeated, " kept=", kept.size(), " expect=7 errors=", errors)
+
+	cfg["path"].append(Vector3(2, 1, 0) * LevelData.U)
+	print("GROUND_SLOPED_END errors=", CustomLevelStore.validate(cfg, limit))
+	var unbounded := LevelData.ground_voxels(cfg, INF)
+	cfg["path"] = []
+	var no_path := LevelData.ground_voxels(cfg, limit)
+	# 只用方向物件时，横向覆盖线位于 x=0.5 格，不再沿用旧折线。
+	cfg["markers"] = [PathMarkers.to_cfg(PathMarkers.make(PathMarkers.KIND_PATH,
+		Vector3i(0, -1, 0), Vector3i.UP, Vector3i.RIGHT))]
+	var marker_only := LevelData.ground_voxels(cfg, limit)
+	print("GROUND_CLIP_MODES unbounded=", unbounded.size(), " no_path=", no_path.size(),
+		" marker_only=", marker_only.size(), " expect=10,10,5")
+
+
 func _clean_test_levels_dir() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(TEST_LEVELS_DIR))
 	var dir := DirAccess.open(ProjectSettings.globalize_path(TEST_LEVELS_DIR))
@@ -71,7 +98,7 @@ func _clean_test_levels_dir() -> void:
 
 func _ready() -> void:
 	await get_tree().process_frame
-	SaveManager.set_save_path_override("user://lspt_save_test.json")
+	SaveManager.set_save_path_override("user://lspt_editor_smoke_save.json")
 	_clean_test_levels_dir()
 	var real_custom1 := ProjectSettings.globalize_path("res://custom_levels/custom_1.json")
 	if FileAccess.file_exists(real_custom1):
@@ -693,6 +720,7 @@ func _run() -> void:
 	far_cfg["waves"] = [{"reward": 10, "groups": [{"enemy": "basic_white", "count": 1, "interval": 0.5, "delay": 0.0}]}]
 	print("GROUND_CLIP_VALIDATE editor_global_limit=", LevelData.ground_distance_limit,
 		" errors=", CustomLevelStore.validate(far_cfg))
+	_check_ground_clipping(far_cfg)
 
 	# 4. 未保存守卫弹窗取消/确认流程 + 导入非法 ID 自动修正与防覆盖
 	editor.on_mode_pressed(editor.MODE_PLACE)
@@ -737,8 +765,39 @@ func _run() -> void:
 	CustomLevelStore.delete_level(fixed_id_second)
 	DirAccess.remove_absolute(bad_path)
 
-	# 5. 试玩返回现场恢复（直接走 _resume_state 恢复路径，不切换场景）
-	editor.load_editor_cfg(far_cfg)
+	# 5. 打开 A 后把 ID 改为 B，撤销/重做和试玩返回均不能跳过覆盖 B 的确认。
+	var source := CustomLevelStore.from_builtin("0.0")
+	source["id"] = "source_A"
+	var target := CustomLevelStore.from_builtin("0.1")
+	target["id"] = "target_B"
+	CustomLevelStore.save_cfg(source)
+	CustomLevelStore.save_cfg(target)
+	var target_file := CustomLevelStore.id_to_file("target_B")
+	var original := FileAccess.get_file_as_string(target_file)
+	ui._open_saved_now("source_A")
+	ui._id_edit.text = "target_B"
+	ui._on_meta_text_changed("target_B")
+	editor.on_round_range_selected(1, 3)
+	editor.undo()
+	editor.redo()
+	ui._on_export_pressed()
+	var export_guard: bool = ui.is_confirmation_open()
+	ui.cancel_pending()
+	print("EXPORT_CANCEL guarded=", export_guard, " source=", ui.get_opened_file_id(),
+		" unchanged=", original == FileAccess.get_file_as_string(target_file))
+
+	# 导入一个 ID 仅大小写不同的外部文件。在大小写不敏感的文件系统上应自动改名。
+	var other := source.duplicate(true)
+	other["id"] = "target_b"
+	var case_path := ProjectSettings.globalize_path("user://lspt_case_probe.json")
+	var case_file := FileAccess.open(case_path, FileAccess.WRITE)
+	case_file.store_string(JSON.stringify(CustomLevelStore.serialize_cfg(other)))
+	case_file.close()
+	var imported_case := CustomLevelStore.import_from_file(case_path)
+	print("IMPORT_CASE id=", imported_case.get("id", ""),
+		" unchanged=", original == FileAccess.get_file_as_string(target_file))
+	DirAccess.remove_absolute(case_path)
+
 	editor._support_voxels[Vector3i(12, -2, 12)] = true
 	editor.save_resume_state()
 	var ed2: Node = load("res://scenes/level_editor.tscn").instantiate()
@@ -748,6 +807,13 @@ func _run() -> void:
 	print("RESUME_RESTORE id=", str(ed2._ui.get_cfg().get("id", "")),
 		" has_support=", ed2._support_voxels.has(Vector3i(12, -2, 12)),
 		" hist_restored=", ed2._history.size() == editor._history.size())
+	ed2._ui.save_current()
+	var save_guard: bool = ed2._ui.is_confirmation_open()
+	var resumed_source: String = ed2._ui.get_opened_file_id()
+	ed2._ui.confirm_pending()
+	print("RESUME_SAVE guarded=", save_guard, " before=", resumed_source,
+		" after=", ed2._ui.get_opened_file_id(), " dirty=", ed2.has_unsaved_changes(),
+		" written=", CustomLevelStore.load_cfg("target_B").get("name") == source["name"])
 	ed2.queue_free()
 	editor._editor_camera.make_current()
 	await get_tree().process_frame
