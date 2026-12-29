@@ -40,6 +40,7 @@ var _save: LevelSave
 
 # 关卡共享状态
 var _level_cfg: Dictionary = {}
+var _tower_specs := GameData.build_towers()  # 候选锚点共用只读配置，避免逐格重建全部塔和升级路线。
 var _is_custom_level := false
 var _save_data: Dictionary = {}
 var _flow_line: String = FlowLines.DEFAULT_ID
@@ -327,8 +328,7 @@ func _on_back_pressed() -> void:
 	_ui._on_back_pressed()
 
 func _tower_rect(tower_id: String, orientation: int) -> Vector2i:
-	var towers: Dictionary = GameData.build_towers()
-	var fp: Array = towers[tower_id]["footprint"]
+	var fp: Array = _tower_specs[tower_id]["footprint"]
 	if orientation % 4 == 1 or orientation % 4 == 3:
 		return Vector2i(fp[1], fp[0])
 	return Vector2i(fp[0], fp[1])
@@ -390,11 +390,6 @@ func _handle_world_click(mouse_position: Vector2) -> void:
 		return
 	var origin := _world._camera.project_ray_origin(mouse_position)
 	var direction := _world._camera.project_ray_normal(mouse_position)
-	var ground_hit = Plane(Vector3.UP, 0.0).intersects_ray(origin, direction)
-	if ground_hit == null:
-		return
-	var cell := Vector2i(int(floor(ground_hit.x / U)), int(floor(ground_hit.z / U)))
-
 	if _selected_tower_id == "":
 		var terrain := _world._raycast_terrain_face(origin, direction)
 		var clicked: Node3D = null
@@ -407,24 +402,22 @@ func _handle_world_click(mouse_position: Vector2) -> void:
 		return
 
 	var face := _world._raycast_platform_face(origin, direction)
-	var surface_normal := Vector3i(0, 1, 0)
-	var surface_origin := Vector3i(0, -1, 0)
-	var anchor_cell := cell
-	if not face.is_empty():
-		surface_normal = face["normal"] as Vector3i
-		surface_origin = face["origin"] as Vector3i
-		anchor_cell = face["local"] as Vector2i
-	var basis := _world._view_placement_basis(anchor_cell, surface_normal, surface_origin)
-	# 优先以鼠标点击格为锚点；若该处放不下，自动寻找距点击处最近的可放置平台面。
-	var anchor: Variant = anchor_cell
-	if not _is_valid_anchor(anchor_cell, _preview_orientation, _selected_tower_id,
-			basis, surface_normal, surface_origin):
-		anchor = _find_nearest_valid_anchor(ground_hit, _preview_orientation, _selected_tower_id,
-			basis, surface_normal, surface_origin)
-		if anchor == null:
-			_ui.show_notice("平台空间不足")
-			_clear_preview()
+	if face.is_empty():
+		# 只有未命中平台时才投影到基准平面，仰视天花板时射线可能永远不经过 y=0。
+		var ground_hit = Plane(Vector3.UP, 0.0).intersects_ray(origin, direction)
+		if ground_hit == null:
 			return
+		face = {"local": Vector2i(floori(ground_hit.x / U), floori(ground_hit.z / U)),
+			"normal": Vector3i.UP, "origin": Vector3i.DOWN, "hit": ground_hit}
+	var placement := _resolve_placement(face["local"], face["normal"], face["origin"], face["hit"])
+	if placement.is_empty():
+		_ui.show_notice("平台空间不足")
+		_clear_preview()
+		return
+	var anchor: Vector2i = placement["anchor"]
+	var basis: Array = placement["basis"]
+	var surface_normal: Vector3i = placement["normal"]
+	var surface_origin: Vector3i = placement["origin"]
 	if _preview_stage == 1 and anchor == _preview_anchor and basis == _placement_basis \
 		and surface_normal == _preview_surface_normal and surface_origin == _preview_surface_origin:
 		_place_tower(anchor, _preview_orientation, {}, basis, surface_normal, surface_origin)
@@ -432,32 +425,32 @@ func _handle_world_click(mouse_position: Vector2) -> void:
 		_show_gold_preview(anchor, _preview_orientation, basis, surface_normal, surface_origin)
 
 
-func _find_nearest_valid_anchor(
-	hit: Vector3,
-	orientation: int,
-	tower_id: String,
-	basis: Array = [],
-	preferred_normal: Vector3i = Vector3i(0, 1, 0),
-	preferred_origin: Vector3i = Vector3i(0, -1, 0)
-) -> Variant:
-	## 在所有平台面格中搜索能完整放下塔、且距点击处最近的锚点；无解返回 null。
-	var best: Variant = null
+func _resolve_placement(
+	cell: Vector2i, preferred_normal: Vector3i, preferred_origin: Vector3i, hit: Vector3
+) -> Dictionary:
+	## 点击与旋转共用同一结果，局部格坐标必须和对应平台面的原点、法线及投影轴一起使用。
+	var basis := _view_placement_basis(cell, preferred_normal, preferred_origin)
+	if _is_valid_anchor(cell, _preview_orientation, _selected_tower_id, basis, preferred_normal, preferred_origin):
+		return {"anchor": cell, "normal": preferred_normal, "origin": preferred_origin, "basis": basis}
+	var best := {}
 	var best_score := INF
 	for entry in _platform_faces.values():
 		var normal: Vector3i = entry["normal"]
 		var origin: Vector3i = entry["origin"]
 		var voxel: Vector3i = entry["voxel"]
-		var tangents: Array[Vector3i] = GameData.face_tangents(normal)
-		var offset: Vector3i = voxel - origin
-		var candidate := Vector2i(LevelWorld._dot3i(offset, tangents[0]), LevelWorld._dot3i(offset, tangents[1]))
-		if not _is_valid_anchor(candidate, orientation, tower_id, basis, normal, origin):
-			continue
 		var score := hit.distance_to(GameData.face_center(voxel, normal))
 		if normal == preferred_normal and origin == preferred_origin:
 			score -= 0.001
-		if score < best_score:
-			best_score = score
-			best = {"anchor": candidate, "normal": normal, "origin": origin}
+		if score >= best_score:
+			continue
+		var tangents: Array[Vector3i] = GameData.face_tangents(normal)
+		var offset: Vector3i = voxel - origin
+		var candidate := Vector2i(LevelWorld._dot3i(offset, tangents[0]), LevelWorld._dot3i(offset, tangents[1]))
+		var axes := _view_placement_basis(candidate, normal, origin)
+		if not _is_valid_anchor(candidate, _preview_orientation, _selected_tower_id, axes, normal, origin):
+			continue
+		best_score = score
+		best = {"anchor": candidate, "normal": normal, "origin": origin, "basis": axes}
 	return best
 
 
@@ -480,7 +473,7 @@ func _show_gold_preview(
 	_preview_surface_origin = surface_origin
 	_preview_stage = 1
 	var cells := _cells_for(_selected_tower_id, anchor, orientation, b)
-	var height_cells := int(GameData.build_towers()[_selected_tower_id]["height"])
+	var height_cells := int(_tower_specs[_selected_tower_id]["height"])
 	_preview_outline = _world._create_preview_outlines(
 		cells, anchor, height_cells, surface_origin, surface_normal)
 	add_child(_preview_outline)
@@ -494,23 +487,17 @@ func _clear_preview() -> void:
 
 
 func _refresh_preview() -> void:
-	if _preview_stage == 1:
-		var normal := _preview_surface_normal
-		var origin := _preview_surface_origin
-		var basis := _world._view_placement_basis(_preview_anchor, normal, origin)
-		var anchor: Variant = _preview_anchor
-		if not _is_valid_anchor(_preview_anchor, _preview_orientation, _selected_tower_id,
-				basis, normal, origin):
-			var center := GameData.face_center(
-				origin + GameData.face_tangents(normal)[0] * _preview_anchor.x
-					+ GameData.face_tangents(normal)[1] * _preview_anchor.y, normal)
-			anchor = _find_nearest_valid_anchor(center, _preview_orientation,
-				_selected_tower_id, basis, normal, origin)
-		if anchor != null:
-			_show_gold_preview(anchor["anchor"], _preview_orientation, basis,
-				anchor["normal"], anchor["origin"])
-			return
-	_clear_preview()
+	if _preview_stage != 1:
+		return
+	var tangents := GameData.face_tangents(_preview_surface_normal)
+	var voxel := _preview_surface_origin + tangents[0] * _preview_anchor.x + tangents[1] * _preview_anchor.y
+	var placement := _resolve_placement(_preview_anchor, _preview_surface_normal,
+		_preview_surface_origin, GameData.face_center(voxel, _preview_surface_normal))
+	if placement.is_empty():
+		_clear_preview()
+		return
+	_show_gold_preview(placement["anchor"], _preview_orientation, placement["basis"],
+		placement["normal"], placement["origin"])
 
 
 func _place_tower(
@@ -521,12 +508,11 @@ func _place_tower(
 	surface_normal: Vector3i = Vector3i(0, 1, 0),
 	surface_origin: Vector3i = Vector3i(0, -1, 0)
 ) -> void:
-	var towers: Dictionary = GameData.build_towers()
 	var tower_id: String = str(preset.get("tower_id", _selected_tower_id))
-	if not towers.has(tower_id):
+	if not _tower_specs.has(tower_id):
 		push_warning("未知塔 id：%s，已回退为基础白塔" % tower_id)
 		tower_id = "basic_white"
-	var spec: Dictionary = towers[tower_id]
+	var spec: Dictionary = _tower_specs[tower_id]
 	var is_hero_tower := tower_id == GameData.HERO_TOWER_ID
 	var restoring := not preset.is_empty()
 	if not restoring and is_hero_tower and _hero_tower_charges <= 0:

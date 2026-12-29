@@ -128,7 +128,6 @@ func setup(
 	recompute()
 
 	var rect := get_bounding_rect()
-	var center := _footprint_center(rect)
 	# 将塔的局部切向占格映射到三维平台面（地面外露外表面）。
 	var tangents: Array[Vector3i] = GameData.face_tangents(surface_normal)
 	var tu: Vector3i = tangents[0]
@@ -137,23 +136,19 @@ func setup(
 	var bv: Vector3i = tu * basis_v.x + tv * basis_v.y
 	var anchor_voxel: Vector3i = surface_origin + tu * anchor_cell.x + tv * anchor_cell.y
 	var face_pos: Vector3 = GameData.face_center(anchor_voxel, surface_normal, _cell_size)
-	var du := center.x - float(anchor_cell.x) - 0.5
-	var dv := center.y - float(anchor_cell.y) - 0.5
-	var offset_world := Vector3(
-		du * float(bu.x) + dv * float(bv.x),
-		0.0,
-		du * float(bu.y) + dv * float(bv.y)
-	) * _cell_size
+	# bu/bv 已是世界空间中的占格轴，锚点到几何中心各走半个跨度。
+	var offset_world := Vector3(bu * (rect.x - 1) + bv * (rect.y - 1)) * (0.5 * _cell_size)
 	global_position = face_pos + offset_world + Vector3(surface_normal) * (height * 0.5)
 	var x_axis := Vector3(bu)
 	var y_axis := Vector3(surface_normal)
 	var z_axis := x_axis.cross(y_axis)
-	if z_axis.dot(Vector3(bv)) < 0.0:
+	var mirrored := z_axis.dot(Vector3(bv)) < 0.0
+	if mirrored:
 		# 镜像朝向：保持右手系（不翻转面的绕序），图案镜像由 basis 决定。
 		x_axis = -x_axis
 		z_axis = x_axis.cross(y_axis)
 	global_basis = Basis(x_axis, y_axis, z_axis)
-	_build_cubes()
+	_build_cubes(mirrored)
 
 
 static func _to_grid_axis(raw) -> Vector2i:
@@ -168,15 +163,6 @@ static func _is_valid_basis(u: Variant, v: Variant) -> bool:
 	var bu := _to_grid_axis(u)
 	var bv := _to_grid_axis(v)
 	return absi(bu.x) + absi(bu.y) == 1 and absi(bv.x) + absi(bv.y) == 1 and bu.x * bv.x + bu.y * bv.y == 0
-
-
-func _footprint_center(rect: Vector2i) -> Vector2:
-	## 占格区域（含锚点格）在格坐标系中的中心。
-	var offset := Vector2(
-		float(rect.x - 1) * 0.5 * float(basis_u.x) + float(rect.y - 1) * 0.5 * float(basis_v.x),
-		float(rect.x - 1) * 0.5 * float(basis_u.y) + float(rect.y - 1) * 0.5 * float(basis_v.y)
-	)
-	return Vector2(float(anchor_cell.x) + 0.5, float(anchor_cell.y) + 0.5) + offset
 
 
 func recompute() -> void:
@@ -531,7 +517,7 @@ func get_muzzle_candidates(kind: int = -1) -> Array[Vector3]:
 	var center_keys: Dictionary = {}
 	for child in _visual_root.get_children():
 		if child is Node3D:
-			var p: Vector3 = (child as Node3D).position
+			var p: Vector3 = global_basis * (child as Node3D).position
 			centers.append(p)
 			center_keys[_vec_key(p)] = true
 	var out: Array[Vector3] = []
@@ -708,7 +694,7 @@ func _fire(target: Node3D) -> void:
 		_sound_player.play("shoot")
 
 
-func _build_cubes() -> void:
+func _build_cubes(mirrored: bool) -> void:
 	## 塔为多个紧密连接的正方体；每个正方体六个面都使用塔的图案，
 	## 图案颜色与正方形轮廓颜色使用按初始颜色权重占比混合出的塔颜色。
 	_visual_root = Node3D.new()
@@ -736,9 +722,7 @@ func _build_cubes() -> void:
 				instance.material_override = material
 				var du := float(x) + 0.5 - float(rect.x) * 0.5
 				var dv := float(z) + 0.5 - float(rect.y) * 0.5
-				instance.position = Vector3(
-					(du * float(basis_u.x) + dv * float(basis_v.x)) * _cell_size,
-					(float(y) + 0.5 - float(height_cells) * 0.5) * _cell_size,
-					(du * float(basis_u.y) + dv * float(basis_v.y)) * _cell_size
-				)
+				# 父节点已贴合平台。只补偿为保持右手系而翻转的 X 轴，保留占格顺序。
+				instance.position = Vector3(-du if mirrored else du,
+					float(y) + 0.5 - float(height_cells) * 0.5, dv) * _cell_size
 				_visual_root.add_child(instance)

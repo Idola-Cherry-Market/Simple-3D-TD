@@ -6,6 +6,7 @@ extends Node
 const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const SaveManager := preload("res://scripts/save_manager.gd")
+const CustomLevelStore := preload("res://scripts/custom_level_store.gd")
 const TEST_SAVE_PATH := "user://lspt_save_test.json"
 
 var _level: Node
@@ -15,6 +16,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	# 独立测试存档，避免冒烟测试清空玩家的真实存档与设置。
 	SaveManager.set_save_path_override(TEST_SAVE_PATH)
+	CustomLevelStore.set_levels_dir_override(ProjectSettings.globalize_path("user://lspt_smoke_levels"))
 	_remove_file(TEST_SAVE_PATH)
 	SaveManager.reset_all()
 	Engine.time_scale = 4.0
@@ -25,6 +27,7 @@ func _ready() -> void:
 	await _test_experience()
 	await _test_codex()
 	await _test_settings()
+	await _test_custom_placement()
 	for level_id in LevelData.level_ids():
 		await _test_level(level_id)
 	await _test_degree_effect()
@@ -32,6 +35,7 @@ func _ready() -> void:
 	Engine.time_scale = 1.0
 	_remove_file(TEST_SAVE_PATH)
 	SaveManager.set_save_path_override("")
+	CustomLevelStore.set_levels_dir_override("")
 	for i in 4:
 		await get_tree().process_frame
 	print("SMOKE TEST PASSED")
@@ -168,6 +172,29 @@ func _test_tower_visual() -> void:
 	t.set_target_strategy(0)
 	t.set_muzzle_kind(0)
 	t.queue_free()
+	# 棱镜塔的四个方块体心和对应发弹点都应贴合各自的占格，含反向与换轴视角。
+	var cases := 0
+	var max_error := 0.0
+	for normal in [Vector3i.UP, Vector3i.DOWN, Vector3i.LEFT, Vector3i.RIGHT, Vector3i.FORWARD, Vector3i.BACK]:
+		var tangents := GameData.face_tangents(normal)
+		for axes in [[Vector2i.RIGHT, Vector2i.DOWN], [Vector2i.UP, Vector2i.LEFT]]:
+			var prism = tower_script.new()
+			add_child(prism)
+			prism.setup(Vector2i(2, 4), GameData.U, 0, "prism", self, Callable(self, "_empty_enemies"),
+				Callable(), null, axes, normal, Vector3i.ZERO)
+			var cells: Array = prism.get_occupied_cells()
+			var points: Array = prism.get_muzzle_candidates_world(prism.MUZZLE_CELL_CENTER)
+			var center := Vector3.ZERO
+			for i in cells.size():
+				var voxel: Vector3i = tangents[0] * cells[i].x + tangents[1] * cells[i].y
+				var expected := GameData.face_center(voxel, normal) + Vector3(normal) * GameData.U * 0.5
+				center += expected
+				max_error = maxf(max_error, expected.distance_to(points[i]))
+				max_error = maxf(max_error, expected.distance_to(prism._visual_root.get_child(i).global_position))
+			max_error = maxf(max_error, prism.get_center().distance_to(center / cells.size()))
+			cases += 1
+			prism.free()
+	print("TOWER_SURFACES cases=", cases, " max_error=", max_error)
 	await get_tree().process_frame
 
 
@@ -450,6 +477,54 @@ func _test_level(level_id: String) -> void:
 		" bonus_degree=", _level._bonus["degree"])
 	_level.queue_free()
 	await get_tree().process_frame
+
+
+func _test_custom_placement() -> void:
+	# 试玩用首关的 10×10 地形，保留一条内置关卡的待加载记录。
+	SaveManager.save_game_state("0.0", {"money": 321, "flow_line": "normal"})
+	SaveManager.request_load("0.0")
+	var before := FileAccess.get_file_as_string(TEST_SAVE_PATH)
+	var cfg := LevelData.get_level("0.0")
+	cfg["id"] = "placement_smoke"
+	CustomLevelStore.request_play(cfg)
+	var level: Node = load("res://scenes/custom_level.tscn").instantiate()
+	get_tree().root.add_child(level)
+	var camera: Camera3D = level._camera
+	camera.global_position = Vector3(75, 200, 75)
+	camera.look_at(Vector3(75, 0, 75), Vector3.FORWARD)
+	level._money = 1200
+	level._on_tower_icon_pressed("prism")
+	var edge: Vector2 = level._screen_pos_of_surface_cell(Vector2i(9, 9), Vector3i.ZERO, Vector3i.UP)
+	level._handle_world_click(edge)
+	var anchor: Vector2i = level._preview_anchor
+	for key in [KEY_R, KEY_M]:
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.pressed = true
+		level._unhandled_input(event)
+	print("PLACEMENT_EDGE anchor=", anchor, " stage=", level._preview_stage,
+		" stable=", anchor == level._preview_anchor, " orientation=", level._preview_orientation)
+	level._handle_world_click(edge)
+	level._on_tower_icon_pressed("basic_white")
+	level._handle_world_click(edge)
+	print("PLACEMENT_OCCUPIED towers=", level._towers.size(), " cells=", level._occupied_cells.size(),
+		" fallback=", level._preview_stage == 1 and (level._preview_anchor != Vector2i(9, 9)
+			or level._preview_surface_normal != Vector3i.UP))
+	level._on_tower_icon_pressed("crimson")
+	print("PLACEMENT_SWITCH stage=", level._preview_stage)
+	var counts: Dictionary = level._save_data["codex_enemies"].get("basic_white", {}).duplicate()
+	level._spawn_enemy("basic_white")
+	level._enemies[0].take_damage(100000.0, {"white": 1.0})
+	level._wave_index = level._level_cfg["waves"].size()
+	level._content._check_result()
+	var updated: Dictionary = level._save_data["codex_enemies"]["basic_white"]
+	print("CUSTOM_SETTLE finished=", level._game_over,
+		" seen_delta=", updated["seen"] - counts.get("seen", 0),
+		" killed_delta=", updated["killed"] - counts.get("killed", 0))
+	level.queue_free()
+	await get_tree().process_frame
+	print("CUSTOM_SAVE unchanged=", before == FileAccess.get_file_as_string(TEST_SAVE_PATH),
+		" pending=", SaveManager.consume_pending_load())
 
 
 func _test_degree_effect() -> void:

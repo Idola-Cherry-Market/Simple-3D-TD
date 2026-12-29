@@ -202,10 +202,9 @@ func _setup_ui() -> void:
 	tower_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	scroll_content.add_child(tower_grid)
 
-	var towers: Dictionary = GameData.build_towers()
 	var unlocked: Array = _host._save_data.get("unlocked_towers", [MissionData.DEFAULT_TOWER])
 	for tower_id in GameData.TOWER_ORDER:
-		var slot := _create_tower_slot(towers[tower_id], unlocked.has(tower_id))
+		var slot := _create_tower_slot(_host._tower_specs[tower_id], unlocked.has(tower_id))
 		tower_grid.add_child(slot)
 		_tower_icons[tower_id] = slot
 
@@ -369,6 +368,7 @@ func _create_tower_slot(tower_spec: Dictionary, unlocked: bool) -> Button:
 
 func on_tower_icon_pressed(tower_id: String) -> void:
 	_host._play("ui")
+	_host._clear_preview()
 	if _host._selected_tower_id == tower_id:
 		_host._selected_tower_id = ""
 	else:
@@ -378,8 +378,6 @@ func on_tower_icon_pressed(tower_id: String) -> void:
 		var icon: TowerIcon = _tower_icons[id]
 		icon.set_selected(id == _host._selected_tower_id)
 	update_selected_tower_label()
-	if _host._selected_tower_id == "":
-		_host._clear_preview()
 
 
 func update_hud() -> void:
@@ -429,8 +427,7 @@ func update_selected_tower_label() -> void:
 		_selected_tower_label.text = "[color=#ffe070]英雄塔（部署）[/color]\n[color=#9eabbd]免费 · 消耗部署次数[/color]"
 		return
 	if _host._selected_tower_id != "":
-		var towers: Dictionary = GameData.build_towers()
-		var spec: Dictionary = towers[_host._selected_tower_id]
+		var spec: Dictionary = _host._tower_specs[_host._selected_tower_id]
 		var weights: Dictionary = spec["color_weights"]
 		_selected_tower_label.text = "%s\n%s" % [
 			GameData.tower_name_rich_text(spec),
