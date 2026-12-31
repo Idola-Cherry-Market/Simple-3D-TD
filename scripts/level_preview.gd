@@ -4,6 +4,7 @@ extends Control
 
 const LevelData := preload("res://scripts/level_data.gd")
 const PathMarkers := preload("res://scripts/path_markers.gd")
+const AirRoute := preload("res://scripts/air_route.gd")
 
 const U := LevelData.U
 
@@ -13,6 +14,7 @@ var _offset := Vector2.ZERO
 var _world_min := Vector2.ZERO
 var _world_size := Vector2.ONE
 var _route: Array[Vector3] = []
+var _air_route: Array[Vector3] = []
 
 
 func setup(cfg: Dictionary) -> void:
@@ -27,12 +29,17 @@ func _resized() -> void:
 
 
 func _recompute() -> void:
+	if _cfg.is_empty():
+		return
 	var voxels: Array = LevelData.ground_voxels(_cfg)
+	_air_route.assign(AirRoute.resolve(_cfg.get("markers", [])).get("points", []))
 	_route = PathMarkers.build_enemy_polyline(_cfg.get("markers", []))
 	if _route.size() < 2:
 		_route.clear()
 		for raw in _cfg.get("path", []):
-			if raw is Array and (raw as Array).size() >= 3:
+			if raw is Vector3:
+				_route.append(raw)
+			elif raw is Array and (raw as Array).size() >= 3:
 				_route.append(Vector3(float(raw[0]), float(raw[1]), float(raw[2])))
 	var min_x := INF
 	var max_x := -INF
@@ -43,7 +50,7 @@ func _recompute() -> void:
 		max_x = maxf(max_x, float(v.x + 1) * U)
 		min_z = minf(min_z, float(v.z) * U)
 		max_z = maxf(max_z, float(v.z + 1) * U)
-	for p in _route:
+	for p in _route + _air_route:
 		min_x = minf(min_x, p.x - U)
 		max_x = maxf(max_x, p.x + U)
 		min_z = minf(min_z, p.z - U)
@@ -155,9 +162,19 @@ func _draw() -> void:
 		draw_colored_polygon(PackedVector2Array([tip, left, right]), Color(1.0, 0.35, 0.32, 0.95))
 		draw_polyline(PackedVector2Array([tip, left, right, tip]), Color(1.0, 0.85, 0.80), 1.5)
 
+	if not _air_route.is_empty():
+		for i in range(1, _air_route.size()):
+			var a := _to_point(_air_route[i - 1])
+			var b := _to_point(_air_route[i])
+			if a.distance_to(b) > 0.1:
+				draw_dashed_line(a, b, Color(0.12, 0.95, 1), 3.0, 6.0)
+		draw_circle(_to_point(_air_route[0]), 5.0, Color(1, 0.38, 0.20))
+		draw_circle(_to_point(_air_route.back()), 6.0, Color(0.63, 0.42, 1), false, 3.0)
 	if font != null:
-		var legend := "俯视预览 · 红=出怪口  黄=地面路线  青=高台/爬墙路线  蓝=终点"
-		if max_y > 0:
-			legend += "  (含 %d 层高度)" % max_y
-		draw_string(font, Vector2(10.0, 18.0), legend, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12,
+		var legend := "红 出怪口    黄 地面    青 高台    蓝 终点"
+		if not _air_route.is_empty():
+			legend = "俯视 · 青色虚线 空中路径 · 橙点 出怪口 · 紫环 终点"
+		elif max_y > 0:
+			legend += "    高 %d 格" % max_y
+		draw_string(font, Vector2(10.0, 18.0), legend, HORIZONTAL_ALIGNMENT_LEFT, maxf(0.0, size.x - 20.0), 12,
 			Color(0.72, 0.80, 0.94))

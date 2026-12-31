@@ -4,6 +4,8 @@ extends RefCounted
 ## 方向口径：「向右 / 右转」一律指玩家视角内的向右（PlayerView.get_view_right()）；
 ## 本文件中的坐标只用世界轴 +X / -X / +Y / +Z，不以 +X 代称「右」。
 
+const AirRoute := preload("res://scripts/air_route.gd")
+
 const U := 15.0  ## 最小单位 15×15；路径每格最小 3U = 45×45
 const SURFACE_OFFSET := 0.35  # 路径平面高于地面轮廓线（0.5 粗，半厚 0.25），不被网格线遮挡
 const BARRIER_MARGIN_U := 4.0  # 玩家移动立方体屏障：地图区域 6 个方向各外扩 4 格
@@ -171,6 +173,8 @@ static func marker_segments(cfg: Dictionary) -> Array:
 		var s_raw: Variant = entry.get("start")
 		var e_raw: Variant = entry.get("end")
 		var kind := int(entry.get("kind", 0))
+		if AirRoute.is_air(kind):
+			continue  # 航线不占用地面平台，也不参与地面路径的五格裁剪。
 		if (kind == 1 or kind == 4) and s_raw is Array and e_raw is Array \
 				and s_raw.size() >= 3 and e_raw.size() >= 3:
 			# 平面路径（两端覆盖完整格子）/ 倾斜路径：输出中心线与两条带宽边用于裁剪和平台排除。
@@ -430,7 +434,10 @@ static func terrain_bounds(cfg: Dictionary) -> AABB:
 
 static func barrier_bounds(cfg: Dictionary) -> AABB:
 	## 玩家可移动的立方体屏障：地图区域包围盒 6 个方向各外扩 BARRIER_MARGIN_U 格。
-	return terrain_bounds(cfg).grow(BARRIER_MARGIN_U * U)
+	var bounds := terrain_bounds(cfg)
+	for point in AirRoute.resolve(cfg.get("markers", [])).get("points", []):
+		bounds = bounds.expand(point)
+	return bounds.grow(BARRIER_MARGIN_U * U)
 
 
 static func distance_to_terrain(point: Vector3, cfg: Dictionary) -> float:

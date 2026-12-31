@@ -32,6 +32,8 @@ var _mode_label: Label
 var _mode_buttons: Array[Button] = []
 var _kind_buttons: Array[Button] = []
 var _marker_buttons: Array[Button] = []
+var _air_controls: HBoxContainer
+var _air_height_label: Label
 var _extend_panel: Panel
 var _builtin_option: OptionButton
 var _saved_option: OptionButton
@@ -146,6 +148,19 @@ func update_target_info(voxel: Variant, normal: Vector3i,
 		_ground_count_cache, cfg.get("path", []).size(), wave_info]
 	if _target_label.text != info:
 		_target_label.text = info
+
+
+func set_air_height(height: int, enabled: bool) -> void:
+	_air_controls.visible = enabled
+	_air_height_label.text = "空中 Y %d" % height
+
+
+func update_air_target(cell: Variant, start: Variant = null) -> void:
+	var info := "空中网格  [ 降低 · ] 升高"
+	info += "\n指向 %s" % cell if cell != null else "\n请将镜头转向当前高度平面"
+	if start != null:
+		info += "\n航段起点 %s" % start
+	_target_label.text = info
 
 
 func set_status(text: String, is_error: bool = false) -> void:
@@ -455,7 +470,7 @@ func _build_bottom_bar(root: Control) -> void:
 	block_row.add_child(_make_label("方块 / 方向物件", 13, MUTED_COLOR))
 	var kinds := ["地面方块", "支撑方块"]
 	for i in kinds.size():
-		var btn := _make_button(kinds[i], 118, 40)
+		var btn := _make_button(kinds[i], 94, 40)
 		btn.toggle_mode = true
 		_apply_toggle_style(btn)
 		var idx := i
@@ -465,7 +480,7 @@ func _build_bottom_bar(root: Control) -> void:
 		_kind_buttons.append(btn)
 	var marker_names := PathMarkers.KIND_NAMES
 	for i in marker_names.size():
-		var btn := _make_button(marker_names[i], 122, 40)
+		var btn := _make_button(marker_names[i], 98, 40)
 		btn.toggle_mode = true
 		_apply_toggle_style(btn)
 		btn.tooltip_text = "选中种类「%s」；放置/删除均只作用于当前选中种类" % marker_names[i]
@@ -503,7 +518,18 @@ func _build_bottom_bar(root: Control) -> void:
 	_round_group_desc = _make_label("", 12, MUTED_COLOR)
 	_round_group_desc.custom_minimum_size = Vector2(200, 24)
 	sub_row.add_child(_round_group_desc)
-	var help := _make_label("两点框选 · R/Q旋转镜像 · E菜单 Ctrl+S保存 Ctrl+Z撤销 Esc", 12, MUTED_COLOR)
+	_air_controls = HBoxContainer.new()
+	_air_controls.visible = false
+	sub_row.add_child(_air_controls)
+	_air_height_label = _make_label("", 14, ACCENT_COLOR)
+	_air_controls.add_child(_air_height_label)
+	for amount in [-1, 1]:
+		var button := _make_button("−" if amount < 0 else "+", 32, 30)
+		button.tooltip_text = "切换空中编辑层（[ 降低，] 升高），可在选择航段起点后切换"
+		button.pressed.connect(_host.shift_air_height.bind(amount))
+		_air_controls.add_child(button)
+	var help := _make_label("E 菜单 · Ctrl+S 保存 · Ctrl+Z 撤销", 12, MUTED_COLOR)
+	help.clip_text = true
 	help.tooltip_text = "左栏切换选择/放置/删除；底部栏选种类；R 旋转 90°、Q 对称；E 文件菜单；Ctrl+S 保存、Ctrl+Z/Ctrl+Y 撤销重做；Esc 先取消选区/预览，再按返回主菜单（未保存会询问）"
 	help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT

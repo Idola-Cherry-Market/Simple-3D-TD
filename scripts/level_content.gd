@@ -75,15 +75,21 @@ func _spawn_enemy(
 		spec["max_health"] = float(spec.get("max_health", 0.0)) * stat_mul
 		spec["shield"] = float(spec.get("shield", 0.0)) * stat_mul
 	var enemy_path := path_override
+	var air_path: Path3D = _host._world._air_path
 	if enemy_path == null:
-		if _host._spawn_paths.is_empty():
+		if air_path != null and (_host._world._enemy_path == null or GameData.enemy_traits(spec).has("flying")):
+			enemy_path = air_path
+		elif _host._spawn_paths.is_empty():
 			enemy_path = _host._world._enemy_path
 		else:
 			# 默认固定从三个箭头的中间一格出生。
 			enemy_path = _host._spawn_paths[_host._spawn_cell_cursor % _host._spawn_paths.size()]
 	var enemy := Enemy.new()
 	enemy.cell_size = U
-	enemy.goal_areas = _host._world._goal_areas if _host._world != null else []
+	# 分裂子体继承父路径。航线的高度已由编辑器指定，抵达末端才进家，不检查地面终点。
+	enemy.on_air_route = air_path != null and enemy_path == air_path
+	if not enemy.on_air_route:
+		enemy.goal_areas = _host._world._goal_areas
 	enemy.setup(spec, enemy_path, start_distance)
 	enemy.died.connect(_on_enemy_died)
 	enemy.reached_end.connect(_on_enemy_reached_end)

@@ -350,7 +350,7 @@ static func spawn_group_id(cfg: Dictionary) -> String:
 	for entry in cfg.get("markers", []):
 		if not (entry is Dictionary):
 			continue
-		if int(entry.get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if PathMarkers.is_spawn(int(entry.get("kind", -1))):
 			return str(entry.get("round_group", ""))
 	return ""
 
@@ -360,7 +360,7 @@ static func spawn_range(cfg: Dictionary) -> Array:
 	for entry in cfg.get("markers", []):
 		if not (entry is Dictionary):
 			continue
-		if int(entry.get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if PathMarkers.is_spawn(int(entry.get("kind", -1))):
 			return [maxi(1, int(entry.get("round_start", 1))),
 				maxi(0, int(entry.get("round_count", 0)))]
 	return [1, 0]

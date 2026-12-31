@@ -5,6 +5,7 @@ extends RefCounted
 const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const PathMarkers := preload("res://scripts/path_markers.gd")
+const AirRoute := preload("res://scripts/air_route.gd")
 const RoundGroups := preload("res://scripts/round_groups.gd")
 
 const LEVELS_FOLDER := "custom_levels"
@@ -143,9 +144,13 @@ static func parse_cfg(raw: Dictionary) -> Dictionary:
 		"markers": []
 	}
 	for entry in raw.get("markers", []):
+		if not (entry is Dictionary):
+			return {}
 		var m := PathMarkers.from_cfg(entry)
 		if PathMarkers.is_valid(m):
 			out["markers"].append(PathMarkers.to_cfg(m))
+		elif AirRoute.is_air(int(entry.get("kind", -1))):
+			return {}  # 不得静默丢弃无效航段后按纯地面地图导入。
 	for box in raw.get("ground", []):
 		if not (box is Dictionary):
 			continue
@@ -217,6 +222,8 @@ static func import_from_file(file_path: String) -> Dictionary:
 	if not (parsed is Dictionary):
 		return {}
 	var cfg := parse_cfg(parsed)
+	if cfg.is_empty():
+		return {}
 	var id := str(cfg.get("id", ""))
 	if not is_valid_id(id):
 		var stem := file_path.get_file().get_basename()
@@ -346,7 +353,10 @@ static func validate(cfg: Dictionary,
 				errors.append("地面盒 %d 的宽/高/深必须大于 0" % (i + 1))
 	var path: Array = cfg.get("path", [])
 	var marker_route := PathMarkers.has_marker_path(cfg)
-	if path.size() < 2 and not marker_route:
+	var flight := AirRoute.resolve(cfg.get("markers", []), ground if errors.is_empty() else [])
+	if flight.has("error"):
+		errors.append(flight["error"])
+	if path.size() < 2 and not marker_route and flight.is_empty():
 		errors.append("怪物路径至少需要 2 个控制点，或放置出怪口与路径物件")
 	elif path.size() >= 2:
 		if not LevelData.is_integer_grid_point(path[0]):
@@ -375,7 +385,7 @@ static func validate(cfg: Dictionary,
 		if not PathMarkers.is_valid(m):
 			errors.append("方向物件配置非法（法线/方向须为相互垂直的单位轴）")
 			break
-		if int(m["kind"]) == PathMarkers.KIND_SPAWN:
+		if PathMarkers.is_spawn(int(m["kind"])):
 			var rg := str(m.get("round_group", ""))
 			if not rg.is_empty() and not RoundGroups.has(rg):
 				errors.append("出怪口引用了不存在的固定回合组：" + rg)

@@ -5,6 +5,7 @@ const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const PlayerView := preload("res://scripts/player_view.gd")
 const PathMarkers := preload("res://scripts/path_markers.gd")
+const AirRoute := preload("res://scripts/air_route.gd")
 const VoxelOps := preload("res://scripts/voxel_ops.gd")
 
 const U := GameData.U
@@ -31,6 +32,7 @@ var _terrain_pick_boxes: Array[Dictionary] = []
 var _platform_faces: Dictionary = {}
 var _placed_outlines_root: Node3D
 var _enemy_path: Path3D
+var _air_path: Path3D
 var _spawn_paths: Array[Path3D] = []
 var _spawn_path_points: Array = []
 var _spawn_cell_cursor := 0
@@ -91,6 +93,7 @@ func clear_build() -> void:
 	_spawn_path_points.clear()
 	_goal_areas.clear()
 	_enemy_path = null
+	_air_path = null
 	_placed_outlines_root = null
 	_spawn_module = null
 	_goal_module = null
@@ -589,6 +592,13 @@ func _add_edge(edges: Dictionary, a: Vector2, b: Vector2) -> void:
 
 
 func _build_path() -> void:
+	# 飞行专线独立于地面折线。编辑器内允许暂时缺段，全部接通后才建立可行走路径。
+	var flight := AirRoute.resolve(_host._level_cfg.get("markers", []), _host._level_cfg["ground"])
+	if flight.has("points"):
+		_air_path = Path3D.new()
+		_air_path.name = "AirPath"
+		_air_path.curve = _create_polyline_curve(flight["points"])
+		_host.add_child(_air_path)
 	## 若已放置出怪口与路径/拐点物件，则按物件方向推导敌人真实行动路径，
 	## 不再使用 cfg["path"] 旧折线；未放置时保持内置关卡原逻辑。
 	var marker_chain := PathMarkers.build_enemy_polyline(_host._level_cfg.get("markers", []))
