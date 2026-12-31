@@ -1,5 +1,5 @@
 extends RefCounted
-## 三条流程线：挑战 / 普通 / 增量，共用关卡与回合组。
+## 内置关卡的三条流程线共用地形，按难度和压力派生波次，供选关预览和实战共用。
 ## 挑战禁用全部任务加成；普通无特殊要求；增量按当前回合数提升敌人生命与护盾。
 
 const MissionData := preload("res://scripts/mission_data.gd")
@@ -10,23 +10,24 @@ const INCREMENTAL := "incremental"
 
 const DEFAULT_ID := NORMAL
 const ORDER := [CHALLENGE, NORMAL, INCREMENTAL]
+const MAX_PRESSURE := 3
 
 const LINES := {
 	CHALLENGE: {
 		"name": "挑战",
-		"desc": "禁用全部任务加成，以纯原难度作战",
+		"desc": "禁用加成 · 各队增兵 25% · 出怪间隔缩短 15%",
 		"enemy_growth_per_round": 0.0,
 		"enemy_growth_cap": 0.0
 	},
 	NORMAL: {
-		"name": "普通",
-		"desc": "无特殊要求，按加成启用程度生效",
+		"name": "常规",
+		"desc": "原始回合组 · 启用图鉴中的配置",
 		"enemy_growth_per_round": 0.0,
 		"enemy_growth_cap": 0.0
 	},
 	INCREMENTAL: {
 		"name": "增量",
-		"desc": "每回合敌人生命与护盾 +5%，第 21 回合起封顶 +100%",
+		"desc": "追加两波援军 · 每波生命与护盾 +5%，上限翻倍",
 		"enemy_growth_per_round": 0.05,
 		"enemy_growth_cap": 1.0
 	}
@@ -58,6 +59,29 @@ static func effective_degree(flow_id: String, degree: Variant) -> int:
 	if normalize(flow_id) == CHALLENGE:
 		return 0
 	return MissionData.normalize_degree(degree)
+
+
+static func configure_waves(cfg: Dictionary, flow_id: String, pressure: int) -> void:
+	## 只改当前关卡的拷贝。压力叠加在各线的基础编排上，每档各队 +20% 敌人。
+	var waves: Array = cfg.get("waves", []).duplicate(true)
+	if waves.is_empty():
+		return
+	if flow_id == INCREMENTAL:
+		var last: Dictionary = waves.back()
+		for extra in [1, 2]:
+			var reinforcement := last.duplicate(true)
+			for group in reinforcement["groups"]:
+				group["count"] = int(group["count"]) + extra
+			waves.append(reinforcement)
+	var increase := clampi(pressure, 0, MAX_PRESSURE) * 20
+	if flow_id == CHALLENGE:
+		increase += 25
+	for wave in waves:
+		for group in wave["groups"]:
+			group["count"] = ceili(int(group["count"]) * (100 + increase) / 100.0)
+			if flow_id == CHALLENGE:
+				group["interval"] = 0.85 * float(group.get("interval", 0.8))
+	cfg["waves"] = waves
 
 
 static func enemy_stat_multiplier(flow_id: String, round_index: int) -> float:

@@ -23,6 +23,10 @@ var _reward_label: RichTextLabel
 var _bonus_label: Label
 var _hero_label: Label
 var _hero_tower_label: Label
+var _shared_xp_label: Label
+var _hero_upgrade_button: Button
+var _hero_tick := 0.0
+var _hero_price := 0
 var _restart_button: Button
 var _next_level_button: Button
 var _next_wave_button: Button
@@ -40,7 +44,10 @@ func setup(p_host: Node, p_show_range: bool) -> void:
 
 
 func tick(delta: float) -> void:
-	update_hero_hud()
+	_hero_tick -= delta
+	if _hero_tick <= 0.0:
+		_hero_tick = 0.1
+		_hero_label.text = _host._hero.describe()
 	if _notice_timer > 0.0:
 		_notice_timer -= delta
 		if _notice_timer <= 0.0 and _notice_label != null:
@@ -48,6 +55,8 @@ func tick(delta: float) -> void:
 
 
 func finish_game_ui(text: String, victory: bool, settlement: Dictionary = {}) -> void:
+	_host._close_upgrade_panel()
+	_host._clear_preview()
 	_result_label.text = text
 	_result_label.visible = true
 	_restart_button.visible = true
@@ -59,14 +68,17 @@ func finish_game_ui(text: String, victory: bool, settlement: Dictionary = {}) ->
 		var flow_name := FlowLines.name_of(_host._flow_line)
 		var lines: Array[String] = []
 		if victory:
+			var career_text := str(settlement.get("career_text", ""))
+			if not career_text.is_empty():
+				lines.append(career_text)
 			var new_missions: Array = settlement.get("new_missions", [])
 			if new_missions.is_empty():
 				lines.append("流程线「%s」：本次未达成新任务；既有加成按 %d%% 生效" % [flow_name, degree])
 			else:
-				lines.append("流程线「%s」新完成任务（加成启用 %d%%）：" % [flow_name, degree])
+				lines.append("「%s」新任务 · 原始奖励（本局启用 %d%%）" % [flow_name, degree])
 				for m in new_missions:
 					lines.append("  ✓ %s：%s" % [str(m["name"]),
-						MissionData.describe_reward(m.get("reward", {}), degree)])
+						MissionData.describe_reward(m.get("reward", {}), 100)])
 			var new_towers: Array = settlement.get("new_towers", [])
 			if not new_towers.is_empty():
 				var names: Array[String] = []
@@ -77,6 +89,15 @@ func finish_game_ui(text: String, victory: bool, settlement: Dictionary = {}) ->
 			lines.append("流程线「%s」：任务在胜利后结算；已获得加成按 %d%% 生效" % [flow_name, degree])
 		_reward_label.text = "\n".join(lines)
 		_reward_label.visible = true
+		_reward_label.scroll_to_line(0)
+	update_hero_hud()
+
+
+func clear_result() -> void:
+	_result_label.visible = false
+	_reward_label.visible = false
+	_restart_button.visible = false
+	_next_level_button.visible = false
 
 
 func clear_tower_selection() -> void:
@@ -141,15 +162,31 @@ func _setup_ui() -> void:
 
 	_hero_label = _make_hud_label(14, Color(1.0, 0.88, 0.55))
 	info.add_child(_hero_label)
+	_hero_price = _host._build_price(GameData.HERO_TOWER_ID)
+	var hero_row := HBoxContainer.new()
+	hero_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero_row.add_theme_constant_override("separation", 14)
+	info.add_child(hero_row)
+	_shared_xp_label = _make_hud_label(15, Color(0.65, 1.0, 0.78))
+	_shared_xp_label.custom_minimum_size.x = 150
+	hero_row.add_child(_shared_xp_label)
+	_hero_upgrade_button = Button.new()
+	_hero_upgrade_button.name = "HeroUpgradeButton"
+	_hero_upgrade_button.custom_minimum_size = Vector2(172, 32)
+	_hero_upgrade_button.add_theme_font_size_override("font_size", 14)
+	_hero_upgrade_button.tooltip_text = "使用可分配经验升级英雄，每级提高基础伤害 4%。\n3 级解锁技能 1，10 级解锁技能 2，100 级满级。"
+	_hero_upgrade_button.pressed.connect(_host._on_hero_upgrade_pressed)
+	hero_row.add_child(_hero_upgrade_button)
 	_hero_tower_label = _make_hud_label(14, Color(0.55, 0.92, 1.0))
-	info.add_child(_hero_tower_label)
+	hero_row.add_child(_hero_tower_label)
 
 	var title := _make_hud_label(26, Color(0.94, 0.96, 1.0))
 	title.text = str(_host._level_cfg["name"])
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(title)
 
 	var hint := _make_hud_label(14, Color(0.62, 0.68, 0.78))
-	hint.text = "右键转头 · WASD 移动 · 空格升高 · Shift 降低 · J 普通攻击 · 1/2/3 英雄技能 · H 部署英雄塔 · R/M 旋转镜像 · 两段式放塔 · 点击已建塔升级"
+	hint.text = "右键转头 · WASD 移动 · 空格升高 · Shift 降低 · R/M 旋转镜像 · 两次点击放塔 · 点击已建塔升级"
 	info.add_child(hint)
 
 	_notice_label = _make_hud_label(16, Color(1.0, 0.58, 0.42))
@@ -225,12 +262,12 @@ func _setup_ui() -> void:
 
 	_reward_label = RichTextLabel.new()
 	_reward_label.bbcode_enabled = false
-	_reward_label.fit_content = true
-	_reward_label.scroll_active = false
-	_reward_label.custom_minimum_size = Vector2(0, 72)
+	_reward_label.fit_content = false
+	_reward_label.scroll_active = true
+	_reward_label.custom_minimum_size = Vector2(0, 126)
 	_reward_label.add_theme_font_size_override("normal_font_size", 15)
 	_reward_label.add_theme_color_override("default_color", Color(0.95, 0.88, 0.65))
-	_reward_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reward_label.mouse_filter = Control.MOUSE_FILTER_STOP
 	_reward_label.visible = false
 	layout.add_child(_reward_label)
 
@@ -334,17 +371,18 @@ func _make_hud_label(font_size: int, color: Color) -> Label:
 
 func _create_tower_slot(tower_spec: Dictionary, unlocked: bool) -> Button:
 	var id: String = tower_spec["id"]
-	var discount := clampf(float(_host._bonus.get("tower", {}).get("price_discount", 0.0)), 0.0, 0.4)
-	var price := int(round(float(tower_spec["price"]) * (1.0 - discount)))
+	var price: int = _host._build_price(id)
 	var icon := TowerIcon.new()
 	icon.setup(tower_spec)
 	icon.disabled = not unlocked
 	if unlocked:
-		icon.tooltip_text = "%s · %s\n伤害 %.0f / 攻速 %.2f / 射程 %.1fU\n价格 %d%s" % [
+		var bonus := MissionData.tower_bonus(_host._bonus, id)
+		icon.tooltip_text = "%s · %s\n伤害 %.1f / 攻速 %.2f / 射程 %.1fU\n价格 %d%s" % [
 			tower_spec["name"], GameData.color_text(tower_spec["color_weights"]),
-			float(tower_spec["base_damage"]),
-			float(tower_spec["fire_rate"]), float(tower_spec["range"]), price,
-			("（已降价）" if discount > 0.0 else "")
+			float(tower_spec["base_damage"]) * (1.0 + float(bonus.get("damage_mul", 0))),
+			float(tower_spec["fire_rate"]) * (1.0 + float(bonus.get("fire_rate_mul", 0))),
+			float(tower_spec["range"]) * (1.0 + float(bonus.get("range_mul", 0))), price,
+			("（已降价）" if price < int(tower_spec["price"]) else "")
 		]
 	else:
 		icon.tooltip_text = "%s · 未解锁\n%s" % [
@@ -397,6 +435,8 @@ func update_flow_label() -> void:
 	var flow: String = str(_host._flow_line)
 	var degree := int(_host._bonus.get("degree", 100))
 	var text := "%s · 加成 %d%%" % [FlowLines.name_of(flow), degree]
+	if not _host._is_custom_level:
+		text += " · 压力 %d" % int(_host._save_data.get("pressure", 0))
 	if flow == FlowLines.INCREMENTAL:
 		text += " · 敌人 ×%.2f" % FlowLines.enemy_stat_multiplier(flow, _host._wave_index)
 	_bonus_label.text = text
@@ -414,17 +454,30 @@ func on_tower_experience_changed(tower: Node3D) -> void:
 
 
 func update_hero_hud() -> void:
-	if _hero_label != null and _host._hero != null:
-		_hero_label.text = _host._hero.describe()
-	if _hero_tower_label != null:
-		_hero_tower_label.text = "英雄塔 ×%d（H 部署，每 2 波 +1，上限 3）" % int(_host._hero_tower_charges)
+	if _hero_label == null or _host._hero == null:
+		return
+	_hero_label.text = _host._hero.describe()
+	_hero_tower_label.text = "H 英雄塔 %d/%d · %d 金币 · 每 %d 波 +1" % [
+		_host._hero_tower_charges, _host.HERO_TOWER_MAX_CHARGES,
+		_hero_price, _host.HERO_TOWER_WAVE_INTERVAL]
+	refresh_shared_xp()
+
+
+func refresh_shared_xp() -> void:
+	if _upgrade_panel != null and is_instance_valid(_upgrade_panel):
+		_upgrade_panel.refresh_shared_xp()
+	_shared_xp_label.text = "可分配经验 %.1f" % _host._shared_xp
+	var cost: int = _host._hero.level_cost()
+	_hero_upgrade_button.text = "英雄已满级" if cost == 0 else "K 升级英雄 · %d 经验" % cost
+	_hero_upgrade_button.disabled = _host._game_over or cost == 0 or _host._shared_xp < cost
 
 
 func update_selected_tower_label() -> void:
 	if _selected_tower_label == null:
 		return
 	if _host._selected_tower_id == GameData.HERO_TOWER_ID:
-		_selected_tower_label.text = "[color=#ffe070]英雄塔（部署）[/color]\n[color=#9eabbd]免费 · 消耗部署次数[/color]"
+		_selected_tower_label.text = "[color=#ffe070]%s[/color]\n[color=#9eabbd]%d 金币 · 1 次部署[/color]" % [
+			_host._tower_specs[GameData.HERO_TOWER_ID]["name"], _hero_price]
 		return
 	if _host._selected_tower_id != "":
 		var spec: Dictionary = _host._tower_specs[_host._selected_tower_id]

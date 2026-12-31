@@ -5,11 +5,11 @@ extends Node3D
 signal experience_changed(tower: Node3D)
 
 const GameData := preload("res://scripts/game_data.gd")
+const TowerGrowth := preload("res://scripts/tower_growth.gd")
 const TowerPattern := preload("res://scripts/tower_pattern.gd")
 const Projectile := preload("res://scripts/projectile.gd")
 
 const EXP_PER_DAMAGE := 10.0  ## 每造成 10 伤害获得 1 经验
-const EXP_PER_LEVEL := 10     ## 每 10 点经验升 1 经验等级（经验条满格）
 const STEALTH_REVEAL_RANGE_U := 5.0  ## 潜行敌人只有距塔不超过该距离（U）时才会被锁定
 
 const TARGET_FIRST := 0        ## 沿路径最靠前（progress 最大）
@@ -41,6 +41,7 @@ const FIXED_DIR_NAMES := ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
 const FIXED_DIR_DOT_MIN := 0.5  ## 固定方向 60° 锥角内敌人可被锁定
 
 var tower_id := "basic_white"
+var hero_id := "blades"
 var spec: Dictionary = {}
 var display_name := "基础白塔"
 var price := 100
@@ -65,7 +66,8 @@ var route_levels := [0, 0, 0, 0]
 var route_roles: Array = GameData.DEFAULT_ROUTE_ROLES.duplicate()
 var total_invested := 0
 var damage_dealt := 0.0
-var experience := 0
+var experience := 0.0  ## 个人累计经验，包含已分配的经验，允许半点
+var _reveal_range := STEALTH_REVEAL_RANGE_U * GameData.U
 var target_strategy := TARGET_FIRST  ## 默认锁定沿路径最靠前的敌人
 var fixed_dir_index := 4             ## 固定方向默认 +Z
 var muzzle_kind := MUZZLE_CENTER     ## 默认从塔几何中心 C 发弹
@@ -118,11 +120,13 @@ func setup(
 	_enemies_provider = p_enemies_provider
 	_los_checker = p_los_checker
 	_sound_player = p_sound_player
-	var towers: Dictionary = GameData.build_towers()
+	var towers: Dictionary = GameData.build_towers(hero_id)
 	spec = towers.get(p_tower_id, towers["basic_white"])
 	tower_id = spec["id"]
 	display_name = spec["name"]
 	price = int(spec["price"])
+	# 只在初始化时采用默认弹道，重算属性或升级时保留玩家选择。
+	projectile_type = clampi(int(spec.get("projectile_type", PROJ_HOMING)), 0, PROJ_BEAM)
 	footprint = Vector2i(spec["footprint"][0], spec["footprint"][1])
 	height = float(spec["height"]) * _cell_size
 	recompute()
@@ -177,7 +181,6 @@ func recompute() -> void:
 	shape_bonus = (spec.get("shape_bonus", {}) as Dictionary).duplicate(true)
 	behaviors = (spec.get("behaviors", {}) as Dictionary).duplicate(true)
 	range_shape = str(spec.get("range_shape", "sphere"))
-	projectile_type = clampi(int(spec.get("projectile_type", PROJ_HOMING)), 0, PROJ_BEAM)
 
 	var routes: Array = spec["routes"]
 	for r_index in routes.size():
@@ -202,7 +205,10 @@ func recompute() -> void:
 				for key in GameData.SHAPE_INFO.keys():
 					shape_bonus[key] = float(shape_bonus.get(key, 0.0)) + float(effect["shape_bonus_all"])
 			if effect.has("splash"):
-				behaviors["splash"] = maxf(float(behaviors.get("splash", 0.0)), float(effect["splash"]) * _cell_size)
+				var radius := float(effect["splash"]) * _cell_size
+				var current := float(behaviors.get("splash", 0.0))
+				# 英雄塔贯穿路线每级加算半径，赤焰塔爆燃路线给出该级半径。
+				behaviors["splash"] = current + radius if tower_id == GameData.HERO_TOWER_ID else maxf(current, radius)
 			if effect.has("chain"):
 				behaviors["chain"] = int(behaviors.get("chain", 0)) + int(effect["chain"])
 			if effect.has("pierce"):
@@ -213,30 +219,65 @@ func recompute() -> void:
 				behaviors["slow"] = slow
 			if effect.has("range_shape"):
 				range_shape = str(effect["range_shape"])
-	# 任务奖励加成：在模板与四路线升级结算之后统一乘算。
-	base_damage *= 1.0 + maxf(0.0, float(bonus_multipliers.get("damage_mul", 0.0)))
+	# 路线先加算，再结算局外加减和局内经验等级。基础白塔 1 级无加成时强化仍为 15。
+	var level := get_exp_level()
+	var damage_scale := (1.0 + float(bonus_multipliers["damage_mul"])) * (1.0 + 0.05 * (level - 1))
 	if tower_id == GameData.HERO_TOWER_ID:
-		base_damage *= 1.0 + maxf(0.0, hero_damage_mul)
-	fire_rate *= 1.0 + maxf(0.0, float(bonus_multipliers.get("fire_rate_mul", 0.0)))
-	range *= 1.0 + maxf(0.0, float(bonus_multipliers.get("range_mul", 0.0)))
-	projectile_speed *= 1.0 + maxf(0.0, float(bonus_multipliers.get("speed_mul", 0.0)))
+		damage_scale *= 1.0 + maxf(-0.9, hero_damage_mul)
+	base_damage *= damage_scale
+	bonus_damage *= damage_scale
+	fire_rate *= (1.0 + float(bonus_multipliers["fire_rate_mul"])) * (1.0 + 0.02 * (level - 1))
+	range *= 1.0 + float(bonus_multipliers["range_mul"])
+	projectile_speed *= 1.0 + float(bonus_multipliers["speed_mul"])
+	_apply_passive(level)
+
+
+func _apply_passive(level: int) -> void:
+	var value := TowerGrowth.passive_value(tower_id, level, hero_id)
+	_reveal_range = STEALTH_REVEAL_RANGE_U * _cell_size
+	match tower_id:
+		"basic_white":
+			_reveal_range += value * _cell_size
+		"crimson":
+			behaviors["splash"] = float(behaviors.get("splash", 0.0)) + value * _cell_size
+		"azure":
+			var slow: Dictionary = behaviors["slow"]
+			slow["factor"] = minf(0.75, float(slow["factor"]) + value)
+		"verdant":
+			behaviors["execute"] = value
+		"violet":
+			behaviors["anti_air"] = value
+		"amber":
+			behaviors["anti_shield"] = value
+		"spectrum":
+			behaviors["multi_color"] = value
+		"prism":
+			behaviors["chain"] = 1
+			behaviors["chain_scale"] = value
+		GameData.HERO_TOWER_ID:
+			if hero_id == "sniper":
+				behaviors["long_shot"] = value
+			else:
+				behaviors["close_strike"] = value
+
+
+func get_passive_text() -> String:
+	return TowerGrowth.passive_text(tower_id, get_exp_level(), hero_id)
 
 
 func set_bonus_multipliers(values: Dictionary) -> void:
 	## 应用任务奖励加成并重算最终面板值。
 	bonus_multipliers = {
-		"damage_mul": maxf(0.0, float(values.get("damage_mul", 0.0))),
-		"fire_rate_mul": maxf(0.0, float(values.get("fire_rate_mul", 0.0))),
-		"range_mul": maxf(0.0, float(values.get("range_mul", 0.0))),
-		"speed_mul": maxf(0.0, float(values.get("speed_mul", 0.0)))
+		"damage_mul": maxf(-0.9, float(values.get("damage_mul", 0.0))),
+		"fire_rate_mul": maxf(-0.9, float(values.get("fire_rate_mul", 0.0))),
+		"range_mul": maxf(-0.9, float(values.get("range_mul", 0.0))),
+		"speed_mul": maxf(-0.9, float(values.get("speed_mul", 0.0)))
 	}
 	price_discount = clampf(float(values.get("price_discount", 0.0)), 0.0, 0.4)
 	recompute()
 
 
 func get_build_price() -> int:
-	if tower_id == GameData.HERO_TOWER_ID:
-		return 0
 	return maxi(1, int(round(float(price) * (1.0 - price_discount))))
 
 
@@ -322,27 +363,62 @@ func get_refund_value() -> int:
 
 
 func add_damage_dealt(amount: float) -> void:
-	## 每造成 10 伤害获得 1 经验；每座塔单独累计，关卡内不显示经验条。
-	if amount <= 0.0:
+	## 用前后累计值之差计算整点收益，碎片伤害不会损失，手动分配也不会重复计算。
+	if amount <= 0.0 or not is_finite(amount) or is_queued_for_deletion():
 		return
+	var previous := floori(damage_dealt / EXP_PER_DAMAGE)
 	damage_dealt += amount
-	var new_exp := int(floor(damage_dealt / EXP_PER_DAMAGE))
-	if new_exp != experience:
-		experience = new_exp
-		experience_changed.emit(self)
+	var earned := floori(damage_dealt / EXP_PER_DAMAGE) - previous
+	if earned <= 0:
+		return
+	var personal := _gain_personal(earned * 0.5)
+	if is_instance_valid(_projectile_parent) and _projectile_parent.has_method("_add_shared_xp"):
+		_projectile_parent._add_shared_xp(earned - personal)
 
 
-func sync_experience() -> void:
-	## 读档或恢复存档时按累计伤害重建经验。
-	experience = int(floor(damage_dealt / EXP_PER_DAMAGE))
+func _gain_personal(amount: float) -> float:
+	# 一次跨多级时只重算一次。达到上限那一击的溢出部分也转入共享池。
+	if amount <= 0.0 or not is_finite(amount):
+		return 0.0
+	if tower_id != GameData.HERO_TOWER_ID:
+		amount = minf(amount, TowerGrowth.threshold(TowerGrowth.MAX_LEVEL) - experience)
+	if amount <= 0.0:
+		return 0.0
+	var before := get_exp_level()
+	experience += amount
+	if get_exp_level() > before:
+		recompute()
+		_play_upgrade_effect()
+	experience_changed.emit(self)
+	return amount
+
+
+func allocate_experience(available: float) -> float:
+	## 每次至多补到下一级，返回应从共享池扣除的实际消耗。
+	return _gain_personal(minf(available, get_xp_needed()))
+
+
+func sync_experience(saved: float = -1.0) -> void:
+	## 旧进度只有累计伤害，保留对应的个人经验。恢复时不再触发共享奖励。
+	if saved < 0.0 or not is_finite(saved):
+		saved = floor(maxf(0.0, damage_dealt) / EXP_PER_DAMAGE)
+	experience = saved if tower_id == GameData.HERO_TOWER_ID else minf(saved, TowerGrowth.threshold(TowerGrowth.MAX_LEVEL))
+	recompute()
 
 
 func get_exp_level() -> int:
-	return experience / EXP_PER_LEVEL
+	return TowerGrowth.level_from_xp(experience)
+
+
+func get_xp_needed() -> float:
+	var level := get_exp_level()
+	if level >= TowerGrowth.MAX_LEVEL and tower_id != GameData.HERO_TOWER_ID:
+		return 0.0
+	return TowerGrowth.threshold(level + 1) - experience
 
 
 func get_exp_progress() -> float:
-	return float(experience % EXP_PER_LEVEL) / float(EXP_PER_LEVEL)
+	return 1.0 - get_xp_needed() / (TowerGrowth.FIRST_COST * get_exp_level())
 
 
 func _play_upgrade_effect() -> void:
@@ -473,7 +549,7 @@ func _find_target() -> Node3D:
 		var distance := _distance_to(origin, target_center)
 		if distance > range:
 			continue
-		if enemy.has_trait("stealth") and distance > STEALTH_REVEAL_RANGE_U * _cell_size:
+		if enemy.has_trait("stealth") and distance > _reveal_range:
 			continue
 		var score := _target_score(enemy, origin, distance, fixed_dir)
 		# 只有能胜过当前可见目标的候选才需要检测遮挡，同分保留先遇到的敌人。
@@ -710,6 +786,9 @@ func _build_cubes(mirrored: bool) -> void:
 	# 关卡光照已调暗，塔面需与地面/平台一样自发光，图案与轮廓才能清晰显现。
 	material.emission_enabled = true
 	material.emission_texture = face_tex
+	if tower_id == GameData.HERO_TOWER_ID:
+		# 共用英雄徽记，冷蓝标示狙击、暖橙标示双刀。
+		material.emission = Color(0.35, 0.8, 1.0) if hero_id == "sniper" else Color(1.0, 0.48, 0.2)
 	material.emission_energy = 0.85
 	material.roughness = 0.85
 

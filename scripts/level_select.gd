@@ -1,373 +1,303 @@
 extends Control
-## 关卡选择：进关前展示关卡俯视预览、任务列表、加成启用程度与生效加成，再进入关卡。
+## 战役地图与关卡情报分屏。图鉴作为子页面打开，返回时保留缩放、页码和所选关卡。
 
-const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const SaveManager := preload("res://scripts/save_manager.gd")
 const DisplaySettings := preload("res://scripts/display_settings.gd")
 const MissionData := preload("res://scripts/mission_data.gd")
 const LevelPreview := preload("res://scripts/level_preview.gd")
-const PathMarkers := preload("res://scripts/path_markers.gd")
 const RoundGroups := preload("res://scripts/round_groups.gd")
 const FlowLines := preload("res://scripts/flow_lines.gd")
+const HeroRoster := preload("res://scripts/hero_roster.gd")
+const Career := preload("res://scripts/career.gd")
+const CampaignMap := preload("res://scripts/campaign_map.gd")
+const UI := preload("res://scripts/briefing_ui.gd")
 const MAIN_MENU_SCENE := "res://scenes/main_menu.tscn"
 
-var _save_data: Dictionary = {}
-var _levels: Dictionary = {}
+var _save_data: Dictionary
+var _levels: Dictionary
 var _selected_id := ""
-var _level_buttons: Dictionary = {}
-
-var _level_list: VBoxContainer
-var _preview: Control
-var _title_label: Label
-var _desc_label: Label
+var _body := MarginContainer.new()
+var _map: CampaignMap
+var _map_page: HBoxContainer
+var _info: HBoxContainer
+var _codex: Control
+var _back: Button
+var _title: Label
+var _career: Label
+var _page: Label
+var _previous: Button
+var _next: Button
+var _zoom: Button
+var _preview: LevelPreview
 var _stats_label: Label
 var _mission_list: VBoxContainer
-var _degree_slider: HSlider
-var _degree_label: Label
-var _flow_buttons: Dictionary = {}
-var _flow_desc_label: Label
+var _mission_count: Label
+var _flow_buttons := {}
+var _hero_buttons := {}
+var _flow_hint: Label
+var _hero_hint: Label
+var _pressure: HSlider
+var _pressure_label: Label
 var _bonus_summary_label: Label
-var _unlocked_label: Label
 var _enter_button: Button
+var _restore: Button
+var _confirm: ConfirmationDialog
 
 
 func _ready() -> void:
 	_save_data = SaveManager.load_data()
 	DisplaySettings.apply(get_viewport(), _save_data)
 	_levels = LevelData.build_levels()
-	var ids: Array = LevelData.level_ids()
-	_selected_id = str(ids[0]) if not ids.is_empty() else ""
-	_build_ui()
-	_refresh_level_buttons()
-	_refresh_bonus()
-	_select_level(_selected_id)
+	_body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		_body.add_theme_constant_override("margin_" + side, 22)
+	add_child(_body)
+	var layout := VBoxContainer.new()
+	layout.add_theme_constant_override("separation", 18)
+	_body.add_child(layout)
+	var header := UI.row(layout, 20)
+	_back = UI.button(header, "返回主菜单", _go_back, 132)
+	_title = UI.label(header, "战役地图", 27)
+	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_career = UI.label(header, Career.summary(_save_data.career), 16, UI.GOLD)
+	UI.button(header, "图鉴与加成", _open_codex, 148)
+	_build_map(layout)
+	_build_info(layout)
+	_info.hide()
+	_confirm = ConfirmationDialog.new()
+	_confirm.title = "重新开局"
+	_confirm.dialog_text = "本关已有其他配置的进度，重新开局会覆盖它。继续吗？"
+	_confirm.ok_button_text = "重新开局"
+	_confirm.cancel_button_text = "取消"
+	_confirm.confirmed.connect(_start.bind(false))
+	add_child(_confirm)
 
 
-func _build_ui() -> void:
-	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 22)
-	margin.add_theme_constant_override("margin_top", 18)
-	margin.add_theme_constant_override("margin_right", 22)
-	margin.add_theme_constant_override("margin_bottom", 18)
-	add_child(margin)
-
-	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 12)
-	margin.add_child(root)
-
-	var title := _make_label("关卡选择 · 预览与任务", 34, Color(0.94, 0.96, 1.0))
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	root.add_child(title)
-
-	var main_row := HBoxContainer.new()
-	main_row.add_theme_constant_override("separation", 18)
-	main_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(main_row)
-
-	# 左栏：关卡列表
-	var left := PanelContainer.new()
-	left.custom_minimum_size = Vector2(340, 0)
-	left.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.07, 0.12, 0.95)))
-	main_row.add_child(left)
-	var left_box := VBoxContainer.new()
-	left_box.add_theme_constant_override("separation", 10)
-	left.add_child(left_box)
-	left_box.add_child(_make_label("关卡", 22, Color(0.45, 0.78, 1.0)))
-	var level_scroll := ScrollContainer.new()
-	level_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	level_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	left_box.add_child(level_scroll)
-	_level_list = VBoxContainer.new()
-	_level_list.add_theme_constant_override("separation", 8)
-	level_scroll.add_child(_level_list)
-	left_box.add_child(_make_label("点选关卡查看地形、任务与加成", 12, Color(0.62, 0.68, 0.80)))
-	var back_button := _make_button("返回主菜单", 300, 46, 19)
-	back_button.pressed.connect(_go_back)
-	left_box.add_child(back_button)
-
-	# 右栏：预览 + 任务 + 加成启用程度
-	var right := PanelContainer.new()
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.07, 0.12, 0.95)))
-	main_row.add_child(right)
-	var right_box := VBoxContainer.new()
-	right_box.add_theme_constant_override("separation", 6)
-	right.add_child(right_box)
-
-	_title_label = _make_label("", 24, Color(0.96, 0.97, 1.0))
-	right_box.add_child(_title_label)
-	_desc_label = _make_label("", 13, Color(0.70, 0.78, 0.90))
-	_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	right_box.add_child(_desc_label)
-	_stats_label = _make_label("", 13, Color(0.62, 0.72, 0.86))
-	right_box.add_child(_stats_label)
-
-	# 中部双栏：左侧俯视关卡预览，右侧任务列表（均有充足高度）
-	var middle := HBoxContainer.new()
-	middle.add_theme_constant_override("separation", 12)
-	middle.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_box.add_child(middle)
-
-	var preview_panel := PanelContainer.new()
-	preview_panel.custom_minimum_size = Vector2(340, 0)
-	preview_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.03, 0.05, 0.09, 1.0)))
-	middle.add_child(preview_panel)
-	_preview = LevelPreview.new()
-	_preview.name = "LevelPreview"
-	_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_panel.add_child(_preview)
-
-	var mission_col := VBoxContainer.new()
-	mission_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mission_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mission_col.add_theme_constant_override("separation", 6)
-	middle.add_child(mission_col)
-	mission_col.add_child(_make_label("任务列表（胜利后结算奖励）", 17, Color(0.45, 0.78, 1.0)))
-	var mission_scroll := ScrollContainer.new()
-	mission_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mission_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	mission_col.add_child(mission_scroll)
-	_mission_list = VBoxContainer.new()
-	_mission_list.add_theme_constant_override("separation", 6)
-	mission_scroll.add_child(_mission_list)
-
-	# 底部：加成启用程度 + 生效总览 + 进入关卡
-	var bonus_row := HBoxContainer.new()
-	bonus_row.add_theme_constant_override("separation", 12)
-	right_box.add_child(bonus_row)
-	var bonus_panel := PanelContainer.new()
-	bonus_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bonus_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var bonus_style := _panel_style(Color(0.09, 0.12, 0.19, 0.95))
-	bonus_style.set_content_margin_all(9)
-	bonus_panel.add_theme_stylebox_override("panel", bonus_style)
-	bonus_row.add_child(bonus_panel)
-	var bonus_box := VBoxContainer.new()
-	bonus_box.add_theme_constant_override("separation", 3)
-	bonus_panel.add_child(bonus_box)
-
-	# 三条流程线选择：挑战禁用加成，普通无特殊要求，增量按回合加强敌人
-	var flow_row := HBoxContainer.new()
-	flow_row.add_theme_constant_override("separation", 10)
-	bonus_box.add_child(flow_row)
-	flow_row.add_child(_make_label("流程线", 16, Color(0.45, 0.78, 1.0)))
-	for fid in FlowLines.ORDER:
-		var btn := _make_button(FlowLines.name_of(fid), 96, 32, 15)
-		btn.tooltip_text = FlowLines.desc_of(fid)
-		var flow_id := str(fid)
-		btn.pressed.connect(func(): _on_flow_selected(flow_id))
-		flow_row.add_child(btn)
-		_flow_buttons[flow_id] = btn
-	_flow_desc_label = _make_label("", 11, Color(0.68, 0.80, 0.92))
-	_flow_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bonus_box.add_child(_flow_desc_label)
-
-	var degree_row := HBoxContainer.new()
-	degree_row.add_theme_constant_override("separation", 10)
-	bonus_box.add_child(degree_row)
-	var degree_title := _make_label("加成启用程度", 16, Color(1.0, 0.86, 0.40))
-	degree_title.tooltip_text = "0% = 纯原难度；数值加成随程度缩放，已解锁的塔永久保留；挑战线固定禁用加成"
-	degree_row.add_child(degree_title)
-	_degree_slider = HSlider.new()
-	_degree_slider.min_value = MissionData.DEGREE_MIN
-	_degree_slider.max_value = MissionData.DEGREE_MAX
-	_degree_slider.step = MissionData.DEGREE_STEP
-	_degree_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_degree_slider.custom_minimum_size = Vector2(160, 26)
-	_degree_slider.tooltip_text = degree_title.tooltip_text
-	degree_row.add_child(_degree_slider)
-	_degree_label = _make_label("100%", 18, Color(1.0, 0.86, 0.40))
-	_degree_label.custom_minimum_size = Vector2(58, 0)
-	_degree_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	degree_row.add_child(_degree_label)
-
-	_bonus_summary_label = _make_label("", 12, Color(0.88, 0.93, 1.0))
-	_bonus_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bonus_box.add_child(_bonus_summary_label)
-	_unlocked_label = _make_label("", 11, Color(0.68, 0.80, 0.92))
-	_unlocked_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bonus_box.add_child(_unlocked_label)
-
-	_enter_button = _make_button("进入关卡", 190, 52, 20)
-	_enter_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_enter_button.pressed.connect(_on_enter_pressed)
-	bonus_row.add_child(_enter_button)
-
-	_degree_slider.value_changed.connect(_on_degree_changed)
-	_degree_slider.set_value_no_signal(SaveManager.get_bonus_degree(_save_data))
-
-
-func _panel_style(bg: Color) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.set_content_margin_all(12)
-	style.border_width_left = 1
-	style.border_width_top = 1
-	style.border_width_right = 1
-	style.border_width_bottom = 1
-	style.border_color = Color(0.18, 0.24, 0.36, 0.9)
-	return style
-
-
-func _make_label(text: String, size: int, color: Color) -> Label:
-	var label := Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", size)
-	label.add_theme_color_override("font_color", color)
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return label
-
-
-func _make_button(text: String, width: int, height: int, size: int) -> Button:
-	var btn := Button.new()
-	btn.text = text
-	btn.custom_minimum_size = Vector2(width, height)
-	btn.add_theme_font_size_override("font_size", size)
-	return btn
-
-
-func _refresh_level_buttons() -> void:
-	for child in _level_list.get_children():
-		child.queue_free()
-	_level_buttons.clear()
-	var cleared: Array = _save_data.get("cleared_levels", [])
-	var completed: Array = _save_data.get("completed_missions", [])
-	for id in LevelData.level_ids():
-		var cfg: Dictionary = _levels[id]
-		var missions := MissionData.missions_for_level(str(id))
+func _build_map(layout: VBoxContainer) -> void:
+	_map_page = UI.row(layout, 24)
+	_map_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var frame := AspectRatioContainer.new()
+	frame.ratio = 1.0
+	frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	frame.size_flags_stretch_ratio = 1.8
+	_map_page.add_child(frame)
+	_map = CampaignMap.new()
+	frame.add_child(_map)
+	_map.setup(LevelData.level_ids(), _save_data.cleared_levels, _save_data.game_states)
+	_map.level_selected.connect(_select_level)
+	var box := UI.column(_map_page, 16)
+	UI.label(box, "区域导航", 22, UI.CYAN)
+	var navigation := UI.row(box)
+	_previous = UI.button(navigation, "上一页", _turn.bind(-1))
+	_page = UI.label(navigation, "", 17)
+	_next = UI.button(navigation, "下一页", _turn.bind(1))
+	var zoom_row := UI.row(box)
+	UI.button(zoom_row, "缩小", _scale_map.bind(-0.25))
+	_zoom = UI.button(zoom_row, "", _reset_view, 135)
+	UI.button(zoom_row, "放大", _scale_map.bind(0.25))
+	UI.label(box, "滚轮缩放，拖动空白处平移。点击编号查看关卡。", 15, UI.MUTED, true)
+	box.add_child(HSeparator.new())
+	UI.label(box, "战役进度", 20, UI.GOLD)
+	var tasks := MissionData.missions()
+	for flow in FlowLines.ORDER:
 		var done := 0
-		for m in missions:
-			if completed.has(str(m["id"])):
-				done += 1
-		var suffix := "   ✓ 已通关" if cleared.has(id) else ""
-		if SaveManager.has_game_state(str(id), _save_data):
-			suffix += "   ● 有存档"
-		suffix += "   任务 %d/%d" % [done, missions.size()]
-		var btn := _make_button(str(cfg["name"]) + suffix, 300, 52, 18)
-		btn.tooltip_text = str(cfg["desc"])
-		btn.set_pressed(id == _selected_id)
-		var level_id := str(id)
-		btn.pressed.connect(func(): _select_level(level_id))
-		_level_list.add_child(btn)
-		_level_buttons[level_id] = btn
+		var count := 0
+		for task in tasks:
+			if task.flow == flow:
+				count += 1
+				if _save_data.completed_missions.has(task.id):
+					done += 1
+		UI.label(box, "%s     %d / %d 项任务" % [FlowLines.name_of(flow), done, count])
+	UI.label(box, "通关获得研究材料。各难度的最佳成绩累积为指挥官经验。", 15, UI.MUTED, true)
+	_map.view_changed.connect(_refresh_navigation)
+	_refresh_navigation()
+
+
+func _refresh_navigation() -> void:
+	_page.text = "  %02d / %02d  " % [_map.page + 1, CampaignMap.PAGE_COUNT]
+	_previous.disabled = _map.page == 0
+	_next.disabled = _map.page == CampaignMap.PAGE_COUNT - 1
+	_zoom.text = "%d%% · 复位" % roundi(_map.zoom * 100)
+
+
+func _turn(delta: int) -> void:
+	_map.set_page(_map.page + delta)
+
+
+func _scale_map(delta: float) -> void:
+	_map.set_zoom(_map.zoom + delta, _map.size * 0.5)
+
+
+func _reset_view() -> void:
+	_map.set_zoom(1.0, _map.size * 0.5, true)
+
+
+func _build_info(layout: VBoxContainer) -> void:
+	_info = UI.row(layout, 14)
+	_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var left := UI.column(_info, 12)
+	UI.label(left, "战场预览", 20, UI.CYAN)
+	_preview = LevelPreview.new()
+	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_preview.resized.connect(_preview._resized)
+	left.add_child(_preview)
+	_stats_label = UI.label(left, "", 18, UI.TEXT, true)
+	_restore = UI.button(left, "恢复存档的出战配置", _restore_config)
+	_enter_button = UI.button(left, "进入关卡", _on_enter_pressed, 0, true)
+	_enter_button.custom_minimum_size.y = 54
+
+	var center := UI.column(_info, 12)
+	UI.label(center, "难度", 20, UI.CYAN)
+	var modes := UI.row(center)
+	for flow in FlowLines.ORDER:
+		var btn := UI.button(modes, FlowLines.name_of(flow), _set_choice.bind("flow_line", flow))
+		btn.toggle_mode = true
+		_flow_buttons[flow] = btn
+	_flow_hint = UI.label(center, "", 15, UI.MUTED, true)
+	_flow_hint.custom_minimum_size.y = 42
+	_pressure_label = UI.label(center, "", 17, UI.GOLD)
+	_pressure = HSlider.new()
+	_pressure.max_value = FlowLines.MAX_PRESSURE
+	_pressure.step = 1
+	_pressure.tick_count = FlowLines.MAX_PRESSURE + 1
+	_pressure.ticks_on_borders = true
+	_pressure.custom_minimum_size.y = 26
+	_pressure.value_changed.connect(func(value): _set_choice("pressure", int(value)))
+	center.add_child(_pressure)
+	center.add_child(HSeparator.new())
+	UI.label(center, "英雄塔", 20, UI.CYAN)
+	var heroes := UI.row(center)
+	for id in HeroRoster.IDS:
+		var btn := UI.button(heroes, HeroRoster.name_of(id), _set_choice.bind("hero_id", id))
+		btn.toggle_mode = true
+		_hero_buttons[id] = btn
+	_hero_hint = UI.label(center, "", 15, UI.MUTED, true)
+	center.add_child(HSeparator.new())
+	UI.label(center, "生效加成", 18, UI.GOLD)
+	_bonus_summary_label = UI.label(UI.scroll_list(center), "", 15, UI.TEXT, true)
+	var right := UI.column(_info, 12)
+	right.get_parent().size_flags_stretch_ratio = 1.14
+	_mission_count = UI.label(right, "", 20, UI.CYAN)
+	UI.label(right, "胜利时结算 · 显示原始奖励", 14, UI.MUTED)
+	_mission_list = UI.scroll_list(right)
 
 
 func _select_level(level_id: String) -> void:
 	if not _levels.has(level_id):
 		return
 	_selected_id = level_id
-	var cfg: Dictionary = _levels[level_id]
-	_title_label.text = str(cfg["name"])
-	_desc_label.text = str(cfg["desc"])
-	for id in _level_buttons.keys():
-		var btn: Button = _level_buttons[id]
-		btn.set_pressed(id == level_id)
-	_preview.setup(cfg)
-
-	var ground_count: int = LevelData.ground_voxels(cfg).size()
-	var route: Array[Vector3] = PathMarkers.build_enemy_polyline(cfg.get("markers", []))
-	var route_len := 0.0
-	for i in range(route.size() - 1):
-		route_len += route[i].distance_to(route[i + 1])
-	var source_cfg := cfg.duplicate(true)
-	var group_id := RoundGroups.spawn_group_id(source_cfg)
-	var waves: Array = RoundGroups.apply_to_cfg(source_cfg)["waves"]
-	var enemy_count := 0
-	for wave in waves:
-		for group in wave.get("groups", []):
-			enemy_count += int(group.get("count", 0))
-	var stats := "地形 %d 格 · 路线 %.1f 格 · %d 波 · 共 %d 名敌人" % [
-		ground_count, route_len / LevelData.U, waves.size(), enemy_count]
-	if not group_id.is_empty() and RoundGroups.has(group_id):
-		var r := RoundGroups.range_of(group_id, source_cfg)
-		stats += "\n波次取自「%s」第 %d–%d 回合" % [
-			str(RoundGroups.get_group(group_id).get("name", group_id)), r[0], r[1]]
-	_stats_label.text = stats
-	_refresh_missions()
+	_map_page.hide()
+	_info.show()
+	_title.text = _levels[level_id].name + "   /   关卡信息"
+	_back.text = "返回地图"
+	_preview.setup(_levels[level_id])
+	_refresh_info()
 
 
-func _refresh_missions() -> void:
-	for child in _mission_list.get_children():
-		child.queue_free()
-	var completed: Array = _save_data.get("completed_missions", [])
-	var degree := SaveManager.get_effective_degree(_save_data)
-	for m in MissionData.missions_for_level(_selected_id):
-		var done := completed.has(str(m["id"]))
-		var row := PanelContainer.new()
-		var row_style := _panel_style(
-			Color(0.08, 0.16, 0.12, 0.95) if done else Color(0.08, 0.10, 0.16, 0.95))
-		row_style.set_content_margin_all(8)
-		row.add_theme_stylebox_override("panel", row_style)
-		_mission_list.add_child(row)
-		var hbox := HBoxContainer.new()
-		hbox.add_theme_constant_override("separation", 8)
-		row.add_child(hbox)
-		var check := CheckBox.new()
-		check.button_pressed = done
-		check.disabled = true
-		hbox.add_child(check)
-		var body := VBoxContainer.new()
-		body.add_theme_constant_override("separation", 1)
-		hbox.add_child(body)
-		body.add_child(_make_label("%s%s" % [str(m["name"]), "   ✓ 已完成" if done else ""],
-			14, Color(0.92, 0.96, 1.0) if done else Color(0.84, 0.88, 0.96)))
-		body.add_child(_make_label(str(m["desc"]), 11, Color(0.62, 0.70, 0.84)))
-		body.add_child(_make_label("奖励：" + MissionData.describe_reward(m["reward"], degree),
-			11, Color(1.0, 0.82, 0.42)))
+func _set_choice(key: String, value: Variant) -> void:
+	_save_data[key] = value
+	SaveManager.save_data(_save_data)
+	_refresh_info()
 
 
-func _refresh_bonus() -> void:
-	var flow_id := SaveManager.get_flow_line(_save_data)
-	var stored_degree := SaveManager.get_bonus_degree(_save_data)
-	for fid in _flow_buttons.keys():
-		(_flow_buttons[fid] as Button).set_pressed(str(fid) == flow_id)
-	_flow_desc_label.text = "当前：%s — %s" % [FlowLines.name_of(flow_id), FlowLines.desc_of(flow_id)]
-	_degree_slider.editable = flow_id != FlowLines.CHALLENGE
-	_degree_slider.set_value_no_signal(stored_degree)
-	_degree_label.text = "0%（挑战禁用）" if flow_id == FlowLines.CHALLENGE else "%d%%" % stored_degree
+func _restore_config() -> void:
+	var state: Dictionary = _save_data.game_states[_selected_id]
+	for key in ["hero_id", "flow_line", "pressure", "bonus_config"]:
+		_save_data[key] = state[key]
+	SaveManager.save_data(_save_data)
+	_refresh_info()
+
+
+func _refresh_info() -> void:
+	var flow: String = _save_data.flow_line
+	var hero: String = _save_data.hero_id
+	for id in _flow_buttons:
+		_flow_buttons[id].set_pressed_no_signal(id == flow)
+	for id in _hero_buttons:
+		_hero_buttons[id].set_pressed_no_signal(id == hero)
+	_hero_hint.text = HeroRoster.description(hero)
+	_flow_hint.text = FlowLines.desc_of(flow)
+	_pressure.set_value_no_signal(_save_data.pressure)
+	_pressure_label.text = "压力 %d / %d    ·    额外增兵 +%d%%" % [
+		_save_data.pressure, FlowLines.MAX_PRESSURE, int(_save_data.pressure) * 20]
+	var cfg := RoundGroups.apply_to_cfg(_levels[_selected_id])
+	FlowLines.configure_waves(cfg, flow, _save_data.pressure)
+	var count := 0
+	for wave in cfg.waves:
+		for group in wave.groups:
+			count += int(group.count)
+	_stats_label.text = "%d 波     ·     %d 名敌人" % [cfg.waves.size(), count]
 	var bonus := SaveManager.get_effective_bonus(_save_data)
-	_bonus_summary_label.text = ("挑战线已禁用加成：" if flow_id == FlowLines.CHALLENGE else "") \
-		+ MissionData.describe_bonuses(bonus)
-	var unlocked_names: Array[String] = []
-	for tid in bonus.get("unlock_towers", [MissionData.DEFAULT_TOWER]):
-		unlocked_names.append(MissionData.tower_name(str(tid)))
-	_unlocked_label.text = "已解锁：" + " / ".join(unlocked_names)
+	_bonus_summary_label.text = "挑战模式禁用所有数值加成" if flow == FlowLines.CHALLENGE else MissionData.describe_bonuses(bonus)
+	var can_resume := SaveManager.has_game_state(_selected_id, _save_data)
+	_restore.visible = not can_resume and _save_data.game_states.has(_selected_id)
+	_enter_button.text = "继续关卡" if can_resume else "重新开局" if _restore.visible else "进入关卡"
+	_refresh_missions(flow)
 
 
-func _on_flow_selected(flow_id: String) -> void:
-	SaveManager.set_flow_line(flow_id)
+func _refresh_missions(flow: String) -> void:
+	UI.clear(_mission_list)
+	var tasks := MissionData.missions_for_level(_selected_id, flow)
+	var completed := 0
+	for task in tasks:
+		var done: bool = _save_data.completed_missions.has(task.id)
+		if done:
+			completed += 1
+		var card := UI.column(_mission_list, 4, Color("113336") if done else UI.INSET, 10)
+		UI.label(card, ("已完成  ·  " if done else "") + task.name, 16, UI.CYAN if done else UI.TEXT, true)
+		UI.label(card, task.desc, 14, UI.MUTED, true)
+		UI.label(card, MissionData.describe_reward(task.reward, 100), 14, UI.GOLD, true)
+	_mission_count.text = "%s任务     %d / %d" % [FlowLines.name_of(flow), completed, tasks.size()]
+
+
+func _open_codex() -> void:
+	if _codex != null:
+		return
+	_codex = load("res://scenes/codex.tscn").instantiate()
+	_codex.embedded = true
+	_codex.return_text = "返回关卡信息" if _info.visible else "返回地图"
+	_codex.closed.connect(_close_codex)
+	_body.hide()
+	add_child(_codex)
+
+
+func _close_codex() -> void:
+	_codex.queue_free()
+	_codex = null
+	_body.show()
 	_save_data = SaveManager.load_data()
-	_refresh_level_buttons()
-	_refresh_bonus()
-	_refresh_missions()
-
-
-func _on_degree_changed(value: float) -> void:
-	SaveManager.set_bonus_degree(int(round(value)))
-	_save_data = SaveManager.load_data()
-	_refresh_bonus()
-	_refresh_missions()
+	_career.text = Career.summary(_save_data.career)
+	if _info.visible:
+		_refresh_info()
 
 
 func _on_enter_pressed() -> void:
-	if _selected_id.is_empty():
-		return
-	if SaveManager.has_game_state(_selected_id, _save_data):
+	if _restore.visible:
+		_confirm.popup_centered()
+	else:
+		_start(SaveManager.has_game_state(_selected_id, _save_data))
+
+
+func _start(resume: bool) -> void:
+	if resume:
 		SaveManager.request_load(_selected_id)
+	else:
+		SaveManager.clear_game_state(_selected_id)
 	get_tree().change_scene_to_file("res://scenes/level_%s.tscn" % _selected_id.replace(".", "_"))
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
+	if event.is_action_pressed("ui_cancel") and _codex == null:
 		_go_back()
 		get_viewport().set_input_as_handled()
 
 
 func _go_back() -> void:
-	get_tree().change_scene_to_file(MAIN_MENU_SCENE)
+	if _info.visible:
+		_info.hide()
+		_map_page.show()
+		_title.text = "战役地图"
+		_back.text = "返回主菜单"
+	else:
+		get_tree().change_scene_to_file(MAIN_MENU_SCENE)

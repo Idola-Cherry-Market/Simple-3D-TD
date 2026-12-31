@@ -17,6 +17,7 @@ const FACING_STRAIGHT_DOT := 0.9999  ## 直线段方向不变阈值（约 0.81°
 var enemy_id := "basic_white"
 var display_name := "白色基础敌人"
 var path_node: Path3D
+var on_air_route := false
 var goal_areas: Array[Dictionary] = []  ## 终点 3×1 面积；敌人中心进入即算进家
 var speed := 1.2 * GameData.U
 var base_speed := 1.2 * GameData.U
@@ -210,7 +211,7 @@ func _is_inside_goal(center: Vector3) -> bool:
 func _update_position() -> void:
 	var point := path_node.curve.sample_baked(_distance)
 	var world := path_node.to_global(point)
-	if has_trait("flying"):
+	if has_trait("flying") and not on_air_route:
 		world += Vector3.UP * 6.0 * cell_size
 	global_position = world
 	_update_facing(point)

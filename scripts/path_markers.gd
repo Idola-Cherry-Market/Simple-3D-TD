@@ -7,6 +7,7 @@ extends RefCounted
 
 const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
+const AirRoute := preload("res://scripts/air_route.gd")
 
 const U := LevelData.U
 const LIFT := LevelData.SURFACE_OFFSET + 0.06  ## 略高于地形 0.55 粗轮廓线，避免被遮挡
@@ -16,7 +17,10 @@ const KIND_PATH := 1
 const KIND_CORNER := 2
 const KIND_GOAL := 3
 const KIND_RAMP := 4
-const KIND_NAMES := ["出怪口 3×1", "路径 平面", "拐点 3×3", "终点 3×1", "倾斜路径 3"]
+const KIND_AIR_SPAWN := AirRoute.SPAWN
+const KIND_AIR_PATH := AirRoute.PATH
+const KIND_AIR_GOAL := AirRoute.GOAL
+const KIND_NAMES := ["出怪口 3×1", "路径 平面", "拐点 3×3", "终点 3×1", "倾斜路径 3", "空中出怪口", "空中路径", "空中终点"]
 
 const COLOR_BASE := Color(1.0, 0.78, 0.15)
 const COLOR_RED := Color(1.0, 0.20, 0.20)
@@ -27,11 +31,15 @@ const BAR_THICKNESS := 0.035  ## 外轮廓细线，单位为格
 const GRID_THICKNESS := 0.015  ## 分割线更细，单位为格
 
 
+static func is_spawn(kind: int) -> bool:
+	return kind == KIND_SPAWN or kind == KIND_AIR_SPAWN
+
+
 static func make(kind: int, voxel: Vector3i, normal: Vector3i,
 		dir: Vector3i, mirror: bool = false, round_group: String = "",
 		round_start: int = 1, round_count: int = 0) -> Dictionary:
 	return {
-		"kind": clampi(kind, 0, KIND_RAMP),
+		"kind": kind,
 		"voxel": voxel,
 		"normal": _unit_axis(normal, Vector3i(0, 1, 0)),
 		"dir": snap_dir(dir, _unit_axis(normal, Vector3i(0, 1, 0))),
@@ -91,8 +99,11 @@ static func has_segment(marker: Dictionary) -> bool:
 static func from_cfg(raw: Dictionary) -> Dictionary:
 	if not (raw is Dictionary):
 		return {}
+	var kind := int(raw.get("kind", KIND_SPAWN))
+	if AirRoute.is_air(kind) and not AirRoute.valid_marker(raw):
+		return {}
 	var m := make(
-		int(raw.get("kind", KIND_SPAWN)),
+		kind,
 		_vec3i(raw.get("voxel", [0, 0, 0])),
 		_vec3i(raw.get("normal", [0, 1, 0])),
 		_vec3i(raw.get("dir", [0, 0, 1])),
@@ -101,6 +112,10 @@ static func from_cfg(raw: Dictionary) -> Dictionary:
 		int(raw.get("round_start", 1)),
 		int(raw.get("round_count", 0))
 	)
+	if AirRoute.is_air(kind):
+		if kind == KIND_AIR_PATH:
+			m["end_voxel"] = _vec3i(raw["end_voxel"])
+		return m
 	var s := _vec3(raw.get("start"))
 	var e := _vec3(raw.get("end"))
 	if s.x < INF and e.x < INF and s.distance_to(e) > 0.01:
@@ -129,6 +144,9 @@ static func to_cfg(marker: Dictionary) -> Dictionary:
 		"round_start": maxi(1, int(marker.get("round_start", 1))),
 		"round_count": maxi(0, int(marker.get("round_count", 0)))
 	}
+	if int(marker["kind"]) == KIND_AIR_PATH:
+		var finish: Vector3i = marker["end_voxel"]
+		out["end_voxel"] = [finish.x, finish.y, finish.z]
 	if has_segment(marker):
 		var a: Vector3 = marker["start"]
 		var b: Vector3 = marker["end"]
@@ -144,7 +162,7 @@ static func is_valid(marker: Dictionary) -> bool:
 	if not marker.has("kind") or not marker.has("voxel") or not marker.has("normal") or not marker.has("dir"):
 		return false
 	var kind := int(marker["kind"])
-	if kind < 0 or kind > KIND_RAMP:
+	if kind < 0 or kind > KIND_AIR_GOAL:
 		return false
 	var n: Variant = marker["normal"]
 	var d: Variant = marker["dir"]
@@ -155,6 +173,8 @@ static func is_valid(marker: Dictionary) -> bool:
 		return false
 	if _dot_i(n as Vector3i, d as Vector3i) != 0:
 		return false
+	if AirRoute.is_air(kind):
+		return AirRoute.valid_marker(marker)
 	if int(kind) == KIND_PATH and has_segment(marker):
 		# 平面路径的起终点必须在同一平面上（高度衔接交给倾斜路径）。
 		var s: Vector3 = marker["start"]
@@ -265,6 +285,9 @@ static func build_visual(marker: Dictionary, solid_voxels: Dictionary = {}) -> N
 		return root
 	var basis := surface_basis(marker)
 	var kind := int(marker["kind"])
+	if AirRoute.is_air(kind):
+		_build_air_visual(root, marker)
+		return root
 	var yellow_quads: Array = []
 	var red_quads: Array = []
 	var blue_quads: Array = []
@@ -296,6 +319,43 @@ static func build_visual(marker: Dictionary, solid_voxels: Dictionary = {}) -> N
 		batches.append({"quads": edge_quads, "color": COLOR_EDGE})
 	_add_quad_batch(root, "PathSurface", batches)
 	return root
+
+
+static func _build_air_visual(root: Node3D, marker: Dictionary) -> void:
+	## 交叉双面虚线与朝前箭头，从俯视或侧视都能看见；起终点用双环悬标区分。
+	var origin := AirRoute.center(marker["voxel"])
+	var kind := int(marker["kind"])
+	var cyan: Array = []
+	var accent: Array = []
+	var color := Color(0.9, 1.0, 1.0)
+	if kind == KIND_AIR_PATH:
+		var delta := AirRoute.center(marker["end_voxel"]) - origin
+		var f := delta.normalized()
+		var n := f.cross(Vector3.UP if absf(f.y) < 0.95 else Vector3.RIGHT).normalized()
+		var length := delta.length() / U
+		var count := clampi(ceili(length / 1.5), 1, 128)
+		var step := length / count
+		for side in [n, f.cross(n)]:
+			var basis := {"origin": origin, "f": f, "s": side, "n": f.cross(side)}
+			for i in count:
+				var mid := (i + 0.5) * step
+				_quad(cyan, basis, -0.048, mid - step * 0.41, 0.048, mid + step * 0.33)
+				for sign in [-1, 1]:
+					_bar(accent, basis, sign * 0.20, mid - 0.08, 0.0, mid + 0.17, 0.065, 0.02)
+	else:
+		color = Color(1, 0.38, 0.20) if kind == KIND_AIR_SPAWN else Color(0.63, 0.42, 1)
+		for axis in [Vector3.FORWARD, Vector3.UP]:
+			var basis := {"origin": origin, "f": axis, "s": Vector3.RIGHT, "n": axis.cross(Vector3.RIGHT)}
+			for i in 16:
+				var a := Vector2.from_angle(i * TAU / 16.0) * 0.43
+				var b := Vector2.from_angle((i + 1) * TAU / 16.0) * 0.43
+				_bar(cyan, basis, a.x, a.y, b.x, b.y, 0.05)
+			if kind == KIND_AIR_SPAWN:
+				_solid_arrow(accent, basis, 0, 0, 0.085, -0.26, 0.025, 0.24, 0.31)
+			else:
+				_perimeter(accent, basis, -0.21, -0.21, 0.21, 0.21, 0.09)
+	_add_quad_batch(root, "AirRoute", [
+		{"quads": cyan, "color": Color(0.12, 0.95, 1.0)}, {"quads": accent, "color": color}])
 
 
 static func _pt(basis: Dictionary, u: float, v: float, lift: float = 0.0) -> Vector3:
@@ -734,7 +794,8 @@ static func infer_corner(marker: Dictionary, markers: Array) -> Dictionary:
 	for item in markers:
 		if not is_valid(item):
 			continue
-		if int(item["kind"]) == KIND_CORNER or (item["normal"] as Vector3i) != (marker["normal"] as Vector3i):
+		if AirRoute.is_air(int(item["kind"])) or int(item["kind"]) == KIND_CORNER \
+				or (item["normal"] as Vector3i) != (marker["normal"] as Vector3i):
 			continue
 		var pos := GameData.face_center(item["voxel"], item["normal"])
 		for d in tangent_dirs(marker["normal"]):
@@ -766,7 +827,7 @@ static func has_marker_path(cfg: Dictionary) -> bool:
 	var has_follow := false
 	for entry in cfg.get("markers", []):
 		var m := from_cfg(entry)
-		if not is_valid(m):
+		if not is_valid(m) or AirRoute.is_air(int(m["kind"])):
 			continue
 		var k := int(m["kind"])
 		if k == KIND_SPAWN:
@@ -814,7 +875,7 @@ static func _build_nodes(markers_raw: Array) -> Array[Dictionary]:
 	var keys: Dictionary = {}
 	for entry in markers_raw:
 		var m: Dictionary = entry if (entry is Dictionary and is_valid(entry)) else from_cfg(entry)
-		if not is_valid(m) or has_segment(m):
+		if not is_valid(m) or has_segment(m) or AirRoute.is_air(int(m["kind"])):
 			continue
 		var normal: Vector3i = m["normal"]
 		var center := GameData.face_center(m["voxel"], normal) + Vector3(normal) * LIFT

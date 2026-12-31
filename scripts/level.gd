@@ -17,13 +17,14 @@ const CustomLevelStore := preload("res://scripts/custom_level_store.gd")
 const RoundGroups := preload("res://scripts/round_groups.gd")
 const MissionData := preload("res://scripts/mission_data.gd")
 const MissionTracker := preload("res://scripts/mission_tracker.gd")
+const HeroRoster := preload("res://scripts/hero_roster.gd")
 const HeroUnit := preload("res://scripts/hero_unit.gd")
 const FlowLines := preload("res://scripts/flow_lines.gd")
 
 const U := GameData.U
 const BASE_LIVES := 5
 const BASE_MONEY := 200
-const HERO_TOWER_INITIAL_CHARGES := 1
+const HERO_TOWER_INITIAL_CHARGES := 2
 const HERO_TOWER_MAX_CHARGES := 3
 const HERO_TOWER_WAVE_INTERVAL := 2  ## 每 2 个回合（波次）获得 1 次英雄塔部署机会
 const SPEED_OPTIONS := [1.0, 2.0, 3.0]
@@ -40,14 +41,15 @@ var _save: LevelSave
 
 # 关卡共享状态
 var _level_cfg: Dictionary = {}
-var _tower_specs := GameData.build_towers()  # 候选锚点共用只读配置，避免逐格重建全部塔和升级路线。
+var _tower_specs: Dictionary  # 选定英雄后构建一次，放置预览与价格显示共用。
 var _is_custom_level := false
 var _save_data: Dictionary = {}
 var _flow_line: String = FlowLines.DEFAULT_ID
 var _bonus: Dictionary = {}
 var _mission_tracker: Node
-var _hero: Node
+var _hero: HeroUnit
 var _hero_tower_charges := HERO_TOWER_INITIAL_CHARGES
+var _shared_xp := 0.0
 var _sound: Node
 var _lives: int = 5
 var _money: int = 200
@@ -119,6 +121,8 @@ func _ready() -> void:
 	_save_data = SaveManager.load_data()
 	DisplaySettings.apply(get_viewport(), _save_data)
 	_flow_line = SaveManager.get_flow_line(_save_data)
+	if not _is_custom_level:
+		FlowLines.configure_waves(_level_cfg, _flow_line, int(_save_data.get("pressure", 0)))
 	_bonus = SaveManager.get_effective_bonus(_save_data)
 	var settings: Dictionary = _save_data["settings"]
 	_show_range = bool(settings.get("show_range", true))
@@ -132,7 +136,9 @@ func _ready() -> void:
 	_hero = HeroUnit.new()
 	_hero.name = "HeroUnit"
 	add_child(_hero)
-	_hero.setup(self, float(_bonus.get("player", {}).get("hero_damage_mul", 0.0)))
+	_hero.setup(self, float(_bonus.get("player", {}).get("hero_damage_mul", 0.0)),
+		str(_save_data.get("hero_id", HeroRoster.DEFAULT_ID)))
+	_tower_specs = GameData.build_towers(_hero.hero_id)
 	_hero_tower_charges = HERO_TOWER_INITIAL_CHARGES
 	_speed_option_index = clampi(int(settings.get("default_speed", 1)) - 1, 0, SPEED_OPTIONS.size() - 1)
 	Engine.time_scale = SPEED_OPTIONS[_speed_option_index]
@@ -205,6 +211,9 @@ func _refresh_upgrade_panel_affordability() -> void:
 
 
 func _on_tower_experience_changed(tower: Node3D) -> void:
+	if _mission_tracker != null:
+		var stats: Dictionary = _mission_tracker.stats
+		stats["max_exp_level"] = maxi(int(stats.get("max_exp_level", 0)), tower.get_exp_level())
 	_ui.on_tower_experience_changed(tower)
 
 
@@ -213,8 +222,35 @@ func _on_damage_dealt(amount: float) -> void:
 		_mission_tracker.on_damage_dealt(amount)
 
 
+func _add_shared_xp(amount: float) -> void:
+	_shared_xp = maxf(0.0, _shared_xp + amount)
+	_ui.refresh_shared_xp()
+
+
+func _on_hero_upgrade_pressed() -> void:
+	if _game_over:
+		return
+	if not _hero.try_level_up():
+		_show_notice("英雄已满级" if _hero.level_cost() == 0 else "可分配经验不足")
+		return
+	_play("upgrade")
+	var unlocked := HeroRoster.UNLOCK_LEVELS.find(_hero.level)
+	_ui.update_hero_hud()
+	if unlocked >= 0:
+		_show_notice("英雄 Lv.%d · 已解锁 %s" % [_hero.level, _hero.skill_name(unlocked)])
+	else:
+		_show_notice("英雄升级至 Lv.%d" % _hero.level)
+	_save.save_game()
+
+
+func _build_price(tower_id: String) -> int:
+	var bonus := MissionData.tower_bonus(_bonus, tower_id)
+	var discount := clampf(float(bonus.get("price_discount", 0.0)), 0.0, 0.4)
+	return maxi(1, roundi(float(_tower_specs[tower_id]["price"]) * (1.0 - discount)))
+
+
 func _enter_hero_tower_mode() -> void:
-	## H 键进入/退出英雄塔部署模式；与商店塔共用两段式预览与放置流程，但不消耗金钱。
+	## H 键进入/退出英雄塔部署模式。只有确认建造时才扣金币和部署次数。
 	if _game_over:
 		return
 	if _selected_tower_id == GameData.HERO_TOWER_ID:
@@ -225,6 +261,11 @@ func _enter_hero_tower_mode() -> void:
 	if _hero_tower_charges <= 0:
 		_ui.show_notice("英雄塔部署次数不足，每 %d 波获得 1 次" % HERO_TOWER_WAVE_INTERVAL)
 		return
+	var price := _build_price(GameData.HERO_TOWER_ID)
+	if _money < price:
+		_ui.show_notice("部署英雄塔需要 %d 金币" % price)
+		return
+	_close_upgrade_panel()
 	_clear_preview()
 	for id in _ui._tower_icons.keys():
 		_ui._tower_icons[id].set_selected(false)
@@ -234,7 +275,10 @@ func _enter_hero_tower_mode() -> void:
 
 
 func _grant_hero_tower_charge() -> void:
-	_hero_tower_charges = mini(HERO_TOWER_MAX_CHARGES, _hero_tower_charges + 1)
+	if _hero_tower_charges >= HERO_TOWER_MAX_CHARGES:
+		return
+	_hero_tower_charges += 1
+	_ui.update_hero_hud()
 	_show_notice("英雄塔部署次数 +1（按 H 部署，当前 %d）" % _hero_tower_charges)
 
 
@@ -512,7 +556,6 @@ func _place_tower(
 	if not _tower_specs.has(tower_id):
 		push_warning("未知塔 id：%s，已回退为基础白塔" % tower_id)
 		tower_id = "basic_white"
-	var spec: Dictionary = _tower_specs[tower_id]
 	var is_hero_tower := tower_id == GameData.HERO_TOWER_ID
 	var restoring := not preset.is_empty()
 	if not restoring and is_hero_tower and _hero_tower_charges <= 0:
@@ -523,8 +566,7 @@ func _place_tower(
 		if not unlocked.has(tower_id):
 			_ui.show_notice("该塔尚未解锁：" + MissionData.unlock_hint(tower_id))
 			return
-	var discount := clampf(float(_bonus.get("tower", {}).get("price_discount", 0.0)), 0.0, 0.4)
-	var price := 0 if is_hero_tower else int(round(float(spec["price"]) * (1.0 - discount)))
+	var price := _build_price(tower_id)
 	if not restoring and _money < price:
 		_ui.show_notice("金钱不足")
 		return
@@ -541,13 +583,14 @@ func _place_tower(
 		if so is Array and so.size() >= 3:
 			tower_origin = Vector3i(int(so[0]), int(so[1]), int(so[2]))
 	var tower := Tower.new()
+	tower.hero_id = _hero.hero_id
 	add_child(tower)
 	tower.setup(
 		anchor, U, orientation, tower_id,
 		self, Callable(self, "_get_enemies"), Callable(self, "_has_line_of_sight"),
 		_sound, tower_basis, tower_normal, tower_origin
 	)
-	tower.set_bonus_multipliers(_bonus.get("tower", {}))
+	tower.set_bonus_multipliers(MissionData.tower_bonus(_bonus, tower_id))
 	tower.hero_damage_mul = float(_bonus.get("player", {}).get("hero_damage_mul", 0.0))
 	if is_hero_tower:
 		tower.recompute()
@@ -570,8 +613,9 @@ func _place_tower(
 		tower.muzzle_point_index = int(preset.get("muzzle_point_index", -1))
 		tower.recompute()
 		tower.set_projectile_type(int(preset.get("projectile_type", Tower.PROJ_HOMING)))
-		tower.sync_experience()
+		tower.sync_experience(float(preset.get("experience", -1.0)))
 	else:
+		tower.total_invested = price
 		_change_money(-price)
 		SaveManager.record_tower(_save_data, tower_id)
 		_mission_tracker.on_tower_placed(tower)
@@ -699,9 +743,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _hero != null:
 				_hero.basic_attack()
 			get_viewport().set_input_as_handled()
-		elif event.keycode == KEY_1 or event.keycode == KEY_2 or event.keycode == KEY_3:
-			if _hero != null:
-				var used: bool = _hero.use_skill(event.keycode - KEY_1)
-				if used:
-					_show_notice("英雄技能：%s" % str(HeroUnit.SKILLS[event.keycode - KEY_1]["name"]))
+		elif event.keycode == KEY_K:
+			_on_hero_upgrade_pressed()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_1 or event.keycode == KEY_2:
+			if _hero != null and not _game_over:
+				var index: int = event.keycode - KEY_1
+				if _hero.use_skill(index):
+					_show_notice("英雄技能：%s" % _hero.skill_name(index))
+					_ui.update_hero_hud()
+				elif _hero.level < HeroRoster.UNLOCK_LEVELS[index]:
+					_show_notice("%s 在 Lv.%d 解锁" % [_hero.skill_name(index), HeroRoster.UNLOCK_LEVELS[index]])
+				elif _hero.get_cooldown(index) <= 0.0:
+					_show_notice("技能范围内没有目标")
 			get_viewport().set_input_as_handled()

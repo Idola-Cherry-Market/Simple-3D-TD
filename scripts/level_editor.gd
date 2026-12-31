@@ -9,6 +9,7 @@ const LevelData := preload("res://scripts/level_data.gd")
 const VoxelOps := preload("res://scripts/voxel_ops.gd")
 const EditorSupport := preload("res://scripts/editor_support.gd")
 const PathMarkers := preload("res://scripts/path_markers.gd")
+const AirRoute := preload("res://scripts/air_route.gd")
 const RoundGroups := preload("res://scripts/round_groups.gd")
 const CustomLevelStore := preload("res://scripts/custom_level_store.gd")
 const LevelEditorUI := preload("res://scripts/level_editor_ui.gd")
@@ -36,7 +37,7 @@ const KIND_CORNER := 4
 const KIND_GOAL := 5
 const KIND_RAMP := 6
 # 前两项为方块种类，后五项与 PathMarkers.KIND_NAMES 顺序一致。
-const KIND_NAMES := ["地面方块", "支撑方块", "出怪口 3×1", "路径 平面", "拐点 3×3", "终点 3×1", "倾斜路径 3"]
+const KIND_NAMES := ["地面方块", "支撑方块"] + PathMarkers.KIND_NAMES
 const MAX_REGION_CELLS := 4096
 const MAX_PICK_CELLS := 4096  ## DDA 拾取最大步进格数，覆盖远距离俯视
 const RED_OUTLINE := Color(1.0, 0.25, 0.25)
@@ -55,7 +56,8 @@ var _world: LevelWorld
 var _editor_camera: EditorCamera
 var _mouse_pos := Vector2.ZERO
 var _mode := MODE_SELECT
-var _selected_kind := KIND_GROUND  ## 放置/删除共用的当前操作种类（0..6）
+var _selected_kind := KIND_GROUND  ## 放置/删除共用的当前操作种类
+var _air_height := 6  ## 空中编辑平面的世界格 Y，路径两次点击之间可以切换高度。
 var _pick_stage := 0  # 0=无选区，1=第一次点击，2=第二次点击并确定区域
 var _anchor_voxel: Vector3i = Vector3i.ZERO
 var _second_voxel: Vector3i = Vector3i.ZERO
@@ -126,6 +128,7 @@ func _ready() -> void:
 		_round_group_id = str(resume.get("round_group_id", RoundGroups.DEFAULT_ID))
 		_round_start = int(resume.get("round_start", 1))
 		_round_count = int(resume.get("round_count", 0))
+		_air_height = int(resume.get("air_height", 6))
 		for item in resume.get("history", []):
 			if item is Dictionary:
 				_history.append(item)
@@ -183,7 +186,7 @@ func on_kind_pressed(kind: int) -> void:
 	## 删除模式仅切换删除目标种类，操作只作用于该种类。
 	_clear_preview()
 	_clear_selection()
-	_selected_kind = clampi(kind, KIND_GROUND, KIND_RAMP)
+	_selected_kind = clampi(kind, KIND_GROUND, KIND_NAMES.size() - 1)
 	if _mode == MODE_PLACE or _mode == MODE_MARKER:
 		_enter_place_for_kind(_selected_kind)
 		return
@@ -196,7 +199,7 @@ func on_kind_pressed(kind: int) -> void:
 
 func _enter_place_for_kind(kind: int) -> void:
 	## 按选中种类进入方块框选放置或方向物件专属放置流程（左侧「放置」按钮保持高亮）。
-	_selected_kind = clampi(kind, KIND_GROUND, KIND_RAMP)
+	_selected_kind = clampi(kind, KIND_GROUND, KIND_NAMES.size() - 1)
 	if _selected_kind <= KIND_SUPPORT:
 		_mode = MODE_PLACE
 		_ui.set_place_kind(_selected_kind)
@@ -209,6 +212,11 @@ func _enter_place_for_kind(kind: int) -> void:
 		_ui.set_place_kind(-1)
 		_ui.set_mode(MODE_PLACE)
 		_ui.set_marker_kind(_marker_kind)
+		if AirRoute.is_air(_marker_kind):
+			_ui.set_status("空中路径：先点起点，再点终点，可跨高度" if _marker_kind == AirRoute.PATH
+				else "单击放置或移动" + PathMarkers.KIND_NAMES[_marker_kind])
+			_update_mode_info()
+			return
 		var start_end_hint := " · 同一平面：左键起点，移动鼠标预览，再次单击终点覆盖完整格子放置（右键取消）"
 		_ui.set_status("方向物件：" + PathMarkers.KIND_NAMES[_marker_kind]
 			+ (start_end_hint if _marker_kind == PathMarkers.KIND_PATH
@@ -284,6 +292,7 @@ func save_resume_state() -> void:
 		"round_group_id": _round_group_id,
 		"round_start": _round_start,
 		"round_count": _round_count,
+		"air_height": _air_height,
 		"history": _history.duplicate(true),
 		"future": _future.duplicate(true),
 		"saved_fingerprint": _saved_fingerprint,
@@ -380,7 +389,7 @@ func on_round_group_selected(group_id: String) -> void:
 	var markers: Array = cfg.get("markers", [])
 	var already := (_round_group_id == group_id and _round_start == 1 and _round_count == new_count)
 	for i in markers.size():
-		if markers[i] is Dictionary and int(markers[i].get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if markers[i] is Dictionary and PathMarkers.is_spawn(int(markers[i].get("kind", -1))):
 			var m: Dictionary = markers[i]
 			if str(m.get("round_group", "")) != group_id or int(m.get("round_start", 1)) != 1 \
 					or int(m.get("round_count", 0)) != new_count:
@@ -396,7 +405,7 @@ func on_round_group_selected(group_id: String) -> void:
 	for i in markers.size():
 		if not (markers[i] is Dictionary):
 			continue
-		if int(markers[i].get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if PathMarkers.is_spawn(int(markers[i].get("kind", -1))):
 			markers[i]["round_group"] = group_id
 			markers[i]["round_start"] = _round_start
 			markers[i]["round_count"] = _round_count
@@ -420,7 +429,7 @@ func on_round_range_selected(start: int, count: int) -> void:
 	var markers: Array = cfg.get("markers", [])
 	var already := (_round_start == new_start and _round_count == new_count)
 	for i in markers.size():
-		if markers[i] is Dictionary and int(markers[i].get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if markers[i] is Dictionary and PathMarkers.is_spawn(int(markers[i].get("kind", -1))):
 			if int(markers[i].get("round_start", 1)) != new_start \
 					or int(markers[i].get("round_count", 0)) != new_count:
 				already = false
@@ -434,7 +443,7 @@ func on_round_range_selected(start: int, count: int) -> void:
 	for i in markers.size():
 		if not (markers[i] is Dictionary):
 			continue
-		if int(markers[i].get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if PathMarkers.is_spawn(int(markers[i].get("kind", -1))):
 			markers[i]["round_start"] = _round_start
 			markers[i]["round_count"] = _round_count
 			changed += 1
@@ -456,7 +465,7 @@ func _sync_round_state_from_cfg() -> void:
 	var group_id := _round_group_id
 	var found_spawn := false
 	for entry in cfg.get("markers", []):
-		if entry is Dictionary and int(entry.get("kind", -1)) == PathMarkers.KIND_SPAWN:
+		if entry is Dictionary and PathMarkers.is_spawn(int(entry.get("kind", -1))):
 			found_spawn = true
 			var rg := str(entry.get("round_group", ""))
 			if not rg.is_empty() and RoundGroups.has(rg):
@@ -706,6 +715,17 @@ func _sync_ground_cache(force: bool = false) -> void:
 
 func _pointer_hit() -> Dictionary:
 	## 每帧/每次相机与光标状态最多计算一次：体素 DDA 同时拾取真实地面与支撑方块，取最近命中。
+	if _mode in [MODE_MARKER, MODE_DELETE] and AirRoute.is_air(_selected_kind - KIND_MARKER_OFFSET):
+		# 空中放置/删除直接拾取所选高度的水平面，不需要在航点下堆支撑方块。
+		var plane := Plane(Vector3.UP, (_air_height + 0.5) * U)
+		var point: Variant = plane.intersects_ray(_editor_camera.project_ray_origin(_mouse_pos),
+			_editor_camera.project_ray_normal(_mouse_pos))
+		if point == null:
+			return {}
+		var cell := Vector3i(floori(point.x / U), _air_height, floori(point.z / U))
+		if not AirRoute.valid_cell(cell):
+			return {}
+		return {"voxel": cell, "normal": Vector3i.UP, "hit": point, "support": false}
 	_sync_ground_cache()
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null:
@@ -823,7 +843,9 @@ func _process(_delta: float) -> void:
 			# 放置模式两次选择之间实时显示锚点到当前蓝格的紫色区域轮廓。
 			if _mode == MODE_PLACE and (not _live_purple_active or _blue_voxel != _live_purple_blue):
 				_refresh_live_pick_purple()
-	if hit_mode.is_empty():
+	if _mode == MODE_DELETE and AirRoute.is_air(_selected_kind - KIND_MARKER_OFFSET):
+		_ui.update_air_target(hit_mode.get("voxel"))
+	elif hit_mode.is_empty():
 		_ui.update_target_info(null, Vector3i.ZERO, false, false, false)
 	else:
 		_ui.update_target_info(hit_mode["voxel"], hit_mode["normal"], false,
@@ -862,6 +884,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_E:
 			toggle_menu()
+			get_viewport().set_input_as_handled()
+		elif event.keycode in [KEY_BRACKETLEFT, KEY_BRACKETRIGHT] and not _ui.is_menu_open() \
+				and AirRoute.is_air(_selected_kind - KIND_MARKER_OFFSET):
+			shift_air_height(1 if event.keycode == KEY_BRACKETRIGHT else -1)
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_R:
 			_rotate_current_object()
@@ -908,6 +934,56 @@ func _unhandled_input(event: InputEvent) -> void:
 			_handle_region_click(mb.position)
 
 
+func shift_air_height(amount: int) -> void:
+	_air_height = clampi(_air_height + amount, -AirRoute.LIMIT, AirRoute.LIMIT)
+	_update_mode_info()
+
+
+func _air_marker(cell: Vector3i) -> Dictionary:
+	if _marker_kind == AirRoute.PATH:
+		if _path_start_hit.is_empty() or _path_start_hit["voxel"] == cell:
+			return PathMarkers.make(AirRoute.SPAWN, cell, Vector3i.UP, Vector3i.FORWARD)
+		var segment := PathMarkers.make(AirRoute.PATH, _path_start_hit["voxel"], Vector3i.UP, Vector3i.FORWARD)
+		segment["end_voxel"] = cell
+		return segment
+	return PathMarkers.make(_marker_kind, cell, Vector3i.UP, Vector3i.FORWARD)
+
+
+func _preview_air_marker() -> void:
+	var hit := _pointer_hit()
+	_ui.update_air_target(hit.get("voxel"), _path_start_hit.get("voxel"))
+	if hit.is_empty():
+		if _marker_preview_node != null:
+			_marker_preview_node.visible = false
+		return
+	var key := str(hit["voxel"]) + "|" + str(_path_start_hit.get("voxel"))
+	if _marker_preview_key != key:
+		_marker_preview_key = key
+		_refresh_marker_preview_node(_air_marker(hit["voxel"]))
+	if _marker_preview_node != null:
+		_marker_preview_node.visible = true
+
+
+func _place_air_marker() -> void:
+	var hit := _pointer_hit()
+	if hit.is_empty():
+		_ui.set_status("请将镜头朝向所选高度平面，或用 [ ] 改变高度", true)
+		return
+	var cell: Vector3i = hit["voxel"]
+	if _marker_kind == AirRoute.PATH:
+		if _path_start_hit.is_empty():
+			_path_start_hit = hit
+			_ui.set_status("起点 %s，点击终点连接，右键取消" % cell)
+			_update_mode_info()
+			return
+		if cell == _path_start_hit["voxel"]:
+			_ui.set_status("空中路径的起终点不能重合", true)
+			return
+	if _commit_marker(_air_marker(cell)):
+		_clear_preview()
+		_update_mode_info()
+
+
 func _marker_key_from(m: Dictionary) -> String:
 	var v: Vector3i = m["voxel"]
 	var n: Vector3i = m["normal"]
@@ -933,6 +1009,9 @@ func _active_marker_normal() -> Vector3i:
 
 
 func _update_marker_preview() -> void:
+	if AirRoute.is_air(_marker_kind):
+		_preview_air_marker()
+		return
 	## 方向物件模式：未固定预览时随鼠标指向的面实时显示完整外貌；固定后保持不动。
 	## 路径模式选定起点后，实时预览起点→鼠标指向终点的拉伸路径。
 	if _marker_kind == PathMarkers.KIND_RAMP and _ramp_start_valid:
@@ -1024,6 +1103,9 @@ func _ground_solid_voxels() -> Dictionary:
 
 
 func _handle_marker_click(_screen_pos: Vector2) -> void:
+	if AirRoute.is_air(_marker_kind):
+		_place_air_marker()
+		return
 	## 路径改为起点→终点直连；其余方向物件仍为第一次预览、再次单击同一面放置。
 	if _marker_kind == PathMarkers.KIND_PATH:
 		_handle_path_segment_click()
@@ -1175,11 +1257,16 @@ func _handle_path_segment_click() -> void:
 
 func _commit_marker(m: Dictionary) -> bool:
 	## 方向物件不得穿入实心方块；穿墙放置直接拒绝，保证怪物路径始终贴外表面。
-	if PathMarkers.marker_hits_solid(m, _ground_solid_voxels()):
+	var cfg := _ui.get_cfg()
+	var is_air := AirRoute.is_air(int(m["kind"]))
+	if is_air:
+		if not AirRoute.valid_marker(m) or AirRoute.blocked(m, cfg["ground"]):
+			_ui.set_status("空中坐标无效或净空不足，请调整高度", true)
+			return false
+	elif PathMarkers.marker_hits_solid(m, _ground_solid_voxels()):
 		_ui.set_status("路径穿过实心方块，请沿外表面放置（避免穿墙）", true)
 		return false
-	var cfg := _ui.get_cfg()
-	if int(m["kind"]) == PathMarkers.KIND_SPAWN:
+	if PathMarkers.is_spawn(int(m["kind"])):
 		m["round_group"] = _round_group_id
 		m["round_start"] = _round_start
 		m["round_count"] = _round_count if _round_count > 0 \
@@ -1192,6 +1279,12 @@ func _commit_marker(m: Dictionary) -> bool:
 		if not (markers[i] is Dictionary):
 			continue
 		var old := PathMarkers.from_cfg(markers[i])
+		if is_air or AirRoute.is_air(int(old["kind"])):
+			# 起终点各一个；同一起点的航段可重画，不覆盖同格出怪口或地面物件。
+			if old["kind"] == m["kind"] and (m["kind"] != AirRoute.PATH or old["voxel"] == m["voxel"]):
+				idx = i
+				break
+			continue
 		if (old["normal"] as Vector3i) != (m["normal"] as Vector3i):
 			continue
 		var same_pos := false
@@ -1223,6 +1316,9 @@ func _commit_marker(m: Dictionary) -> bool:
 
 
 func _rotate_current_object() -> void:
+	if _mode == MODE_MARKER and AirRoute.is_air(_marker_kind):
+		_ui.set_status("航向由空中路径起终点决定")
+		return
 	if _mode == MODE_MARKER and ((_marker_kind == PathMarkers.KIND_PATH \
 			and not _path_start_hit.is_empty()) or (_marker_kind == PathMarkers.KIND_RAMP \
 			and _ramp_start_valid)):
@@ -1246,6 +1342,9 @@ func _rotate_current_object() -> void:
 
 
 func _mirror_current_object() -> void:
+	if _mode == MODE_MARKER and AirRoute.is_air(_marker_kind):
+		_ui.set_status("航向由空中路径起终点决定")
+		return
 	if _mode == MODE_MARKER and ((_marker_kind == PathMarkers.KIND_PATH \
 			and not _path_start_hit.is_empty()) or (_marker_kind == PathMarkers.KIND_RAMP \
 			and _ramp_start_valid)):
@@ -1329,7 +1428,14 @@ func _clear_selection() -> void:
 func _update_mode_info() -> void:
 	if _ui == null:
 		return
+	_ui.set_air_height(_air_height, AirRoute.is_air(_selected_kind - KIND_MARKER_OFFSET))
 	if _mode == MODE_MARKER:
+		if AirRoute.is_air(_marker_kind):
+			var tip := "单击放置或移动"
+			if _marker_kind == AirRoute.PATH:
+				tip = "起点 → 终点\n各段首尾同格\n右键取消"
+			_ui.set_mode_info("%s\n[ ] 调整高度\n%s" % [PathMarkers.KIND_NAMES[_marker_kind], tip])
+			return
 		var info: String = "方向物件：" + str(PathMarkers.KIND_NAMES[_marker_kind]) \
 			+ "\n移动方向 " + str(_marker_dir) + (" · 镜像" if _marker_mirror else "")
 		if _marker_kind == PathMarkers.KIND_SPAWN:
@@ -1624,6 +1730,11 @@ static func _aabb_overlaps(a: AABB, b: AABB) -> bool:
 func _marker_hits_region(m: Dictionary, mn: Vector3i, mx: Vector3i) -> bool:
 	## 方向物件覆盖格盒与框选区域相交即命中；平面/倾斜路径按起终点线段 + 3U 带宽判定。
 	var region_box := AABB(Vector3(mn), Vector3(mx - mn) + Vector3.ONE)
+	if AirRoute.is_air(int(m["kind"])):
+		var a := AirRoute.center(m["voxel"]) / U
+		if int(m["kind"]) == AirRoute.PATH:
+			return region_box.intersects_segment(a, AirRoute.center(m["end_voxel"]) / U) != null
+		return region_box.has_point(a)
 	if PathMarkers.has_segment(m):
 		var a: Vector3 = (m["start"] as Vector3) / U
 		var b: Vector3 = (m["end"] as Vector3) / U

@@ -29,7 +29,7 @@ const TRAIT_INFO := {
 	"shield": {"name": "护盾", "desc": "拥有独立护盾值，伤害先扣护盾（同样结算颜色系数）"},
 	"split": {"name": "分裂", "desc": "死亡时在原地分裂出 2 个小敌人继续前进"},
 	"heal": {"name": "治疗", "desc": "周期性回复周围 6U 内友军生命"},
-	"stealth": {"name": "潜行", "desc": "仅当与塔距离 ≤ 5U 时才会被锁定"},
+	"stealth": {"name": "潜行", "desc": "默认仅在 5U 内被锁定，基础白塔可扩大侦测范围"},
 	"frenzy": {"name": "狂暴", "desc": "生命低于 50% 时移动速度提升至 1.8 倍"}
 }
 
@@ -38,7 +38,7 @@ const ROLE_CAPACITY := {"main": 1, "sub": 1, "side": 2}
 const ROLE_ORDER := ["main", "sub", "side"]
 const DEFAULT_ROUTE_ROLES := ["main", "sub", "side", "side"]
 const TOWER_ORDER := ["basic_white", "crimson", "azure", "verdant", "violet", "amber", "spectrum", "prism"]
-const HERO_TOWER_ID := "hero_tower"  ## 英雄专属塔：不在商店列表，由英雄部署次数免费放下
+const HERO_TOWER_ID := "hero_tower"  ## 英雄专属塔：不在商店列表，消耗部署次数和金钱
 const ENEMY_ORDER := ["basic_white", "red_triangle", "blue_shield", "green_runner", "yellow_flyer",
 	"purple_splitter", "purple_mini", "healer_duo", "white_stealth", "boss_prism"]
 ## 由数值字段推导的特性；其余特性（flying/stealth/frenzy）仅由显式 traits 开关控制。
@@ -284,7 +284,7 @@ static func _flat_increase(key: String, steps: Array, suffix: String, digits: in
 	return out
 
 
-static func build_towers() -> Dictionary:
+static func build_towers(hero_id: String = "blades") -> Dictionary:
 	var towers := {}
 
 	towers["basic_white"] = {
@@ -328,7 +328,7 @@ static func build_towers() -> Dictionary:
 
 	towers["crimson"] = {
 		"id": "crimson", "name": "赤焰塔", "price": 160,
-		"desc": "纯红高伤塔，对三角敌人有天然克制倾向；升级获得溅射与三角增伤。",
+		"desc": "纯红高伤塔，自带溅射，升级可扩大溅射范围并提高对三角敌人的伤害。",
 		"color_weights": {"red": 1.0}, "base_damage": 20.0,
 		"fire_rate": 0.8, "projectile_speed": 20.0, "range": 9.0,
 		"footprint": [4, 4], "height": 2,
@@ -564,14 +564,16 @@ static func build_towers() -> Dictionary:
 		]
 	}
 
+	var sniper := hero_id == "sniper"
 	towers[HERO_TOWER_ID] = {
-		"id": HERO_TOWER_ID, "name": "英雄塔", "price": 100,
-		"desc": "英雄单位部署的专属塔，不消耗金钱；开局 1 次、之后每 2 波获得 1 次部署机会（最多保留 3 次）。默认穿透弹道并带爆裂溅射，随英雄伤害加成成长。",
+		"id": HERO_TOWER_ID, "name": "狙击英雄塔" if sniper else "双刀英雄塔", "price": 100,
+		"desc": "开局 2 次，每 2 波补充 1 次（上限 3 次），部署基础价 100 金币。双刀近距溅射，狙击远距穿透，经验等级可超过 10 级。",
 		"color_weights": {"white": 0.40, "yellow": 0.40, "red": 0.20},
-		"base_damage": 30.0, "fire_rate": 1.1, "projectile_speed": 26.0, "range": 10.0,
+		"base_damage": 60.0 if sniper else 18.0, "fire_rate": 0.65 if sniper else 2.0,
+		"projectile_speed": 40.0 if sniper else 26.0, "range": 15.0 if sniper else 6.0,
 		"footprint": [4, 4], "height": 2,
-		"shape_bonus": {}, "behaviors": {"pierce": 2, "splash": 3.5 * U},
-		"range_shape": "sphere", "projectile_type": 2,
+		"shape_bonus": {}, "behaviors": {"pierce": 2} if sniper else {"splash": 1.5 * U},
+		"range_shape": "sphere", "projectile_type": 2 if sniper else 1,
 		"routes": [
 			_route("英雄威能", "提高单次伤害", [
 				_lv({"damage": 8.0}, "伤害 +8"), _lv({"damage": 8.0}, "伤害 +8"),
@@ -665,7 +667,7 @@ static func build_enemies() -> Dictionary:
 			"id": "white_stealth", "name": "白色潜行刺客",
 			"colors": ["white"], "shape_type": "diamond", "traits": ["stealth"],
 			"max_health": 130.0, "speed": 1.9, "bounty": 30,
-			"radius": 6.5, "desc": "无属性潜行单位，只有距离塔 ≤ 5U 时才会被锁定。"
+			"radius": 6.5, "desc": "无属性潜行单位，默认仅在 5U 内被锁定。基础白塔可扩大侦测范围。"
 		},
 		"boss_prism": {
 			"id": "boss_prism", "name": "三色棱晶主宰",

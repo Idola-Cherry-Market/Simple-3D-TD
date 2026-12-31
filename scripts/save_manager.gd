@@ -6,9 +6,11 @@ const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const MissionData := preload("res://scripts/mission_data.gd")
 const FlowLines := preload("res://scripts/flow_lines.gd")
+const HeroRoster := preload("res://scripts/hero_roster.gd")
+const Career := preload("res://scripts/career.gd")
 
 const SAVE_PATH := "user://lspt_save.json"
-const SAVE_VERSION := 7  ## 存档结构版本；新增字段或调整字段含义时递增并补充迁移步骤
+const SAVE_VERSION := 8
 const SPEED_OPTION_COUNT := 3
 
 static var _path_override := ""  ## 测试专用路径覆盖，避免冒烟测试清空玩家真实存档
@@ -34,7 +36,10 @@ static func default_data() -> Dictionary:
 		"settings": DEFAULT_SETTINGS.duplicate(true),
 		"completed_missions": [],
 		"unlocked_towers": [MissionData.DEFAULT_TOWER],
-		"bonus_config": {"degree": MissionData.DEGREE_MAX},
+		"bonus_config": MissionData.normalize_config({}),
+		"hero_id": HeroRoster.DEFAULT_ID,
+		"pressure": 0,
+		"career": Career.normalize({}, LevelData.level_ids(), FlowLines.ORDER),
 		"flow_line": FlowLines.DEFAULT_ID,
 		"game_states": {},
 		"last_game_state": "",
@@ -120,6 +125,14 @@ static func _migrate(raw: Dictionary) -> Dictionary:
 		if not data.has("flow_line"):
 			data["flow_line"] = FlowLines.DEFAULT_ID
 		version = 7
+	if version < 8:
+		# 原任务及波次沿用；进度的百分比继承旧存档，新字段在 normalize_data 补齐。
+		var states = data.get("game_states")
+		if states is Dictionary:
+			for state in states.values():
+				if state is Dictionary:
+					state["bonus_config"] = data.get("bonus_config", {})
+		version = 8
 	data["version"] = version
 	return data
 
@@ -215,13 +228,11 @@ static func normalize_data(raw: Dictionary) -> Dictionary:
 				available_towers.append(str(tid))
 	result["unlocked_towers"] = available_towers
 
-	var raw_bonus = raw.get("bonus_config", {})
-	var degree := MissionData.DEGREE_MAX
-	if raw_bonus is Dictionary:
-		degree = MissionData.normalize_degree(raw_bonus.get("degree", degree))
-	elif raw.has("bonus_degree"):
-		degree = MissionData.normalize_degree(raw.get("bonus_degree"))
-	result["bonus_config"] = {"degree": degree}
+	result["bonus_config"] = MissionData.normalize_config(raw.get("bonus_config",
+		{"degree": raw.get("bonus_degree", 100)}))
+	result["hero_id"] = HeroRoster.normalize(str(raw.get("hero_id", "")))
+	result["pressure"] = clampi(_as_int(raw.get("pressure"), 0), 0, FlowLines.MAX_PRESSURE)
+	result["career"] = Career.normalize(raw.get("career"), valid_levels, FlowLines.ORDER)
 	result["flow_line"] = FlowLines.normalize(str(raw.get("flow_line", FlowLines.DEFAULT_ID)))
 
 	var enemies_cfg: Dictionary = GameData.build_enemies()
@@ -288,15 +299,40 @@ static func normalize_game_state(state: Dictionary) -> Dictionary:
 				var tower_state := normalize_tower_state(raw_tower)
 				if not tower_state.is_empty():
 					towers.append(tower_state)
+	var cooldowns := []
+	var raw_cd = state.get("hero_cooldowns", [])
+	if raw_cd is Array:
+		for cd in raw_cd.slice(0, 3):
+			cooldowns.append(clampf(_as_float(cd, 0.0), 0.0, 60.0))
 	return {
 		"money": maxi(0, _as_int(state.get("money", 200), 200)),
 		"lives": clampi(_as_int(state.get("lives", 5), 5), 0, 999),
 		"wave_index": maxi(0, _as_int(state.get("wave_index", 0), 0)),
 		"speed_index": clampi(_as_int(state.get("speed_index", 0), 0), 0, SPEED_OPTION_COUNT - 1),
-		"hero_tower_charges": clampi(_as_int(state.get("hero_tower_charges", 1), 1), 0, 3),
+		"hero_tower_charges": clampi(_as_int(state.get("hero_tower_charges"), 2), 0, 3),
+		"hero_id": HeroRoster.normalize(str(state.get("hero_id", ""))),
+		"hero_level": clampi(_as_int(state.get("hero_level"), 1), 1, HeroRoster.MAX_LEVEL),
+		"hero_cooldowns": cooldowns,
+		"shared_xp": maxf(0.0, _as_float(state.get("shared_xp"), 0.0)),
+		"pressure": clampi(_as_int(state.get("pressure"), 0), 0, FlowLines.MAX_PRESSURE),
+		"bonus_config": MissionData.normalize_config(state.get("bonus_config")),
+		"stats": _normalize_stats(state.get("stats")),
 		"flow_line": FlowLines.normalize(str(state.get("flow_line", FlowLines.DEFAULT_ID))),
 		"towers": towers
 	}
+
+
+static func _normalize_stats(raw: Variant) -> Dictionary:
+	var stats := MissionData.default_stats()
+	if raw is Dictionary:
+		for key in ["starting_lives", "lives_lost", "enemies_killed", "towers_placed", "peak_towers", "max_exp_level"]:
+			stats[key] = maxi(0, _as_int(raw.get(key), int(stats[key])))
+		stats.total_damage = maxf(0, _as_float(raw.get("total_damage"), 0))
+		if raw.get("tower_ids_used") is Array:
+			for tid in _tower_specs:
+				if raw.tower_ids_used.has(tid):
+					stats.tower_ids_used.append(tid)
+	return stats
 
 
 static func normalize_tower_state(raw: Dictionary) -> Dictionary:
@@ -369,6 +405,7 @@ static func normalize_tower_state(raw: Dictionary) -> Dictionary:
 		"route_roles": route_roles,
 		"total_invested": maxi(0, _as_int(raw.get("total_invested", int(spec["price"])), int(spec["price"]))),
 		"damage_dealt": maxf(0.0, _as_float(raw.get("damage_dealt", 0.0), 0.0)),
+		"experience": maxf(-1.0, _as_float(raw.get("experience"), -1.0)),
 		# 锁定目标策略 0..4、固定方向 0..5、发弹点 0..4、弹道类型 0..3；
 		# 旧存档缺省保持默认第一 / +Z / 塔几何中心 / 追踪实体弹。
 		"target_strategy": clampi(_as_int(raw.get("target_strategy", 0), 0), 0, 4),
@@ -439,6 +476,8 @@ static func record_clear(data: Dictionary, level_id: String) -> void:
 
 
 static func get_bonus_degree(data: Dictionary = {}) -> int:
+	if data.is_empty():
+		data = load_data()
 	var cfg = data.get("bonus_config", {})
 	if cfg is Dictionary:
 		return MissionData.normalize_degree(cfg.get("degree", MissionData.DEGREE_MAX))
@@ -448,7 +487,7 @@ static func get_bonus_degree(data: Dictionary = {}) -> int:
 static func set_bonus_degree(degree: int) -> void:
 	## 进关前选择加成启用程度（0~100%，步进 10），即时写入存档。
 	var data := load_data()
-	data["bonus_config"] = {"degree": MissionData.normalize_degree(degree)}
+	data["bonus_config"]["degree"] = MissionData.normalize_degree(degree)
 	save_data(data)
 
 
@@ -472,12 +511,16 @@ static func get_effective_degree(data: Dictionary = {}) -> int:
 
 static func get_effective_bonus(data: Dictionary = {}) -> Dictionary:
 	var src: Dictionary = data if not data.is_empty() else load_data()
-	return MissionData.aggregate(src.get("completed_missions", []), get_effective_degree(src))
+	var bonus := MissionData.aggregate(src.get("completed_missions", []), get_effective_degree(src),
+		src.get("bonus_config", {}).get("rates", {}), src.get("career", {}).get("research", {}))
+	bonus.unlock_towers = src.get("unlocked_towers", bonus.unlock_towers).duplicate()
+	return bonus
 
 
-static func complete_missions(mission_ids: Array) -> Dictionary:
+static func complete_missions(mission_ids: Array, data: Dictionary = {}) -> Dictionary:
 	## 写入新完成任务，并依任务奖励永久解锁新塔；返回新增任务与新增塔 ID。
-	var data := load_data()
+	if data.is_empty():
+		data = load_data()
 	var completed: Array = data.get("completed_missions", [])
 	var unlocked: Array = data.get("unlocked_towers", [MissionData.DEFAULT_TOWER])
 	var new_ids: Array = []
@@ -532,6 +575,10 @@ static func load_game_state(level_id: String, data: Dictionary = {}) -> Dictiona
 	var state = states.get(level_id, {})
 	if not (state is Dictionary) or state.get("flow_line", FlowLines.DEFAULT_ID) != get_flow_line(data):
 		return {}
+	# 禁止先用低难度或完整加成打到最后一波，再切换条件领取限定任务。
+	for key in ["hero_id", "pressure", "bonus_config"]:
+		if state.get(key) != data.get(key):
+			return {}
 	return state
 
 

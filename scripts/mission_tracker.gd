@@ -4,15 +4,18 @@ extends Node
 
 const MissionData := preload("res://scripts/mission_data.gd")
 const SaveManager := preload("res://scripts/save_manager.gd")
+const Career := preload("res://scripts/career.gd")
 
 var _host: Node
 var stats: Dictionary = MissionData.default_stats()
+var _awarded := false
 
 
 func setup(p_host: Node, starting_lives: int) -> void:
 	_host = p_host
 	stats = MissionData.default_stats()
 	stats["starting_lives"] = starting_lives
+	_awarded = false
 
 
 func on_enemy_died(_enemy: Node3D) -> void:
@@ -44,23 +47,28 @@ func on_tower_placed(tower: Node3D) -> void:
 func settle(victory: bool) -> Dictionary:
 	## 胜利才写入任务与解锁；失败只返回达成预览供结算界面展示。
 	stats["victory"] = victory
-	var max_exp := 0
+	stats["pressure"] = _host._save_data.pressure
+	stats["tower"] = _host._bonus.tower
+	var max_exp := int(stats["max_exp_level"])
 	for t in _host._towers:
 		if is_instance_valid(t) and t.has_method("get_exp_level"):
 			max_exp = maxi(max_exp, int(t.get_exp_level()))
 	stats["max_exp_level"] = max_exp
 	var completed: Array = (_host._save_data.get("completed_missions", []) as Array).duplicate()
 	var candidates: Array[String] = []
-	for m in MissionData.missions_for_level(str(_host.level_id)):
+	for m in MissionData.missions_for_level(str(_host.level_id), _host._flow_line):
 		if not completed.has(str(m["id"])) and MissionData.evaluate(m, stats):
 			candidates.append(str(m["id"]))
 	var new_ids: Array = []
 	var new_towers: Array = []
-	if victory and not candidates.is_empty():
-		var result := SaveManager.complete_missions(candidates)
+	var career_text := ""
+	if victory and not _awarded and not _host._is_custom_level:
+		_awarded = true
+		career_text = Career.award(_host._save_data.career, _host.level_id, _host._flow_line,
+			stats.pressure, int(stats.lives_lost) == 0)
+		var result := SaveManager.complete_missions(candidates, _host._save_data)
 		new_ids = result.get("new_ids", [])
 		new_towers = result.get("new_towers", [])
-		_host._save_data = SaveManager.load_data()
 	var new_missions: Array[Dictionary] = []
 	for mid in new_ids:
 		new_missions.append(MissionData.get_mission(str(mid)))
@@ -68,5 +76,6 @@ func settle(victory: bool) -> Dictionary:
 		"victory": victory,
 		"new_missions": new_missions,
 		"new_towers": new_towers,
+		"career_text": career_text,
 		"degree": int(_host._bonus.get("degree", 100))
 	}
