@@ -131,9 +131,11 @@ func _test_missions_and_preview() -> void:
 		await get_tree().process_frame
 		print("LEVEL_PREVIEW ", level_id, " missions=", select._mission_list.get_child_count(),
 			" stats=", select._stats_label.text)
-	select._degree_slider.value_changed.emit(60)
+	select._open_codex()
+	select._codex._bonus_panel._degree.value = 60
+	select._codex._back()
 	await get_tree().process_frame
-	print("LEVEL_PREVIEW_DEGREE ", select._degree_label.text, " ", select._bonus_summary_label.text)
+	print("LEVEL_PREVIEW_DEGREE ", SaveManager.get_bonus_degree(), " ", select._bonus_summary_label.text)
 	var right_children: Array = []
 	for child in select._preview.get_parent().get_parent().get_parent().get_children():
 		right_children.append(child.get_size())
@@ -141,7 +143,7 @@ func _test_missions_and_preview() -> void:
 		" missions=", select._mission_list.get_size(),
 		" scroll=", select._mission_list.get_parent().get_size(),
 		" right_children=", right_children,
-		" slider=", select._degree_slider.get_size())
+		" pressure=", select._pressure.get_size())
 	select.queue_free()
 	await get_tree().process_frame
 	SaveManager.set_bonus_degree(100)
@@ -403,21 +405,23 @@ func _test_level(level_id: String) -> void:
 		await get_tree().process_frame
 	print("PROJECTILE_TYPES ", proj_script.TYPE_NAMES)
 
-	# 英雄普通攻击、三项技能、冷却与英雄塔部署（只跑流程，不写断言）
+	# 英雄普通攻击、两项技能、冷却与英雄塔部署（只跑流程，不写断言）
 	var hero: Node = _level._hero
+	hero.restore(hero.hero_id, 10)
 	hero.basic_attack()
-	for s in range(3):
+	for s in range(2):
 		hero.use_skill(s)
 	var key_j := InputEventKey.new()
 	key_j.keycode = KEY_J
 	key_j.pressed = true
 	_level._unhandled_input(key_j)
-	for s in range(3):
+	for s in range(2):
 		var key_s := InputEventKey.new()
 		key_s.keycode = KEY_1 + s
 		key_s.pressed = true
 		_level._unhandled_input(key_s)
 	print("HERO_STATE ", hero.describe(), " damage_mul=", hero.damage_mul)
+	_level._money = maxi(_level._money, _level._build_price(GameData.HERO_TOWER_ID))
 	_level._hero_tower_charges = 1
 	var key_h := InputEventKey.new()
 	key_h.keycode = KEY_H

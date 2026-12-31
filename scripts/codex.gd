@@ -1,5 +1,7 @@
 extends Control
-## 图鉴首页只显示塔与敌人的图标；点击图标弹出独立详情页面。
+## 图鉴支持从关卡信息中嵌入打开。加成与研究均写入同一玩家档案。
+
+signal closed
 
 const GameData := preload("res://scripts/game_data.gd")
 const MissionData := preload("res://scripts/mission_data.gd")
@@ -7,9 +9,17 @@ const SaveManager := preload("res://scripts/save_manager.gd")
 const DisplaySettings := preload("res://scripts/display_settings.gd")
 const CodexIcon := preload("res://scripts/codex_icon.gd")
 const TowerPattern := preload("res://scripts/tower_pattern.gd")
+const TowerGrowth := preload("res://scripts/tower_growth.gd")
+const BonusPanel := preload("res://scripts/bonus_panel.gd")
+const UI := preload("res://scripts/briefing_ui.gd")
 const MAIN_MENU_SCENE := "res://scenes/main_menu.tscn"
 
 var _detail_page: Control = null
+var embedded := false
+var return_text := "返回关卡信息"
+var _bonus_panel: BonusPanel
+var _catalog: ScrollContainer
+var _switch: Button
 
 
 func _ready() -> void:
@@ -38,17 +48,23 @@ func _ready() -> void:
 	title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
+	_switch = UI.button(header, "加成与研究", _toggle_bonus, 170, true)
 
 	var back := Button.new()
-	back.text = "返回主菜单"
+	back.text = return_text if embedded else "返回主菜单"
 	back.custom_minimum_size = Vector2(180, 46)
-	back.pressed.connect(func(): get_tree().change_scene_to_file(MAIN_MENU_SCENE))
+	back.pressed.connect(_back)
 	header.add_child(back)
 
 	var scroll := ScrollContainer.new()
+	_catalog = scroll
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root.add_child(scroll)
+	_bonus_panel = BonusPanel.new()
+	_bonus_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(_bonus_panel)
+	_bonus_panel.hide()
 
 	var center := CenterContainer.new()
 	# ScrollContainer 默认按子节点最小尺寸布局；不水平扩展会让 CenterContainer 靠左，整页内容偏左。
@@ -72,6 +88,23 @@ func _ready() -> void:
 	tip.add_theme_font_size_override("font_size", 14)
 	tip.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
 	content.add_child(tip)
+	if embedded:
+		_toggle_bonus()
+
+
+func _toggle_bonus() -> void:
+	_catalog.visible = not _catalog.visible
+	_bonus_panel.visible = not _catalog.visible
+	_switch.text = "塔与敌人" if _bonus_panel.visible else "加成与研究"
+	if _bonus_panel.visible:
+		_bonus_panel.refresh()
+
+
+func _back() -> void:
+	if embedded:
+		closed.emit()
+	else:
+		get_tree().change_scene_to_file(MAIN_MENU_SCENE)
 
 
 func _add_icon_grid(
@@ -203,6 +236,7 @@ func _detail_lines(kind: String, spec: Dictionary, data: Dictionary) -> Array[St
 		var d := float(spec["base_damage"])
 		var unlocked: bool = (data.get("unlocked_towers", []) as Array).has(spec["id"])
 		lines.append("解锁状态：%s" % ("已解锁" if unlocked else "未解锁 · " + MissionData.unlock_hint(spec["id"])))
+		lines.append("专属被动  " + TowerGrowth.passive_text(spec.id))
 		lines.append("初始颜色：%s ｜ 外观图案与轮廓色：%s" % [
 			GameData.color_text(spec["color_weights"]), _color_name(ink)])
 		lines.append("价格 %d ｜ 占格 %d×%dU ｜ 高度 %dU" % [
@@ -279,5 +313,5 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _detail_page != null:
 			_close_detail()
 		else:
-			get_tree().change_scene_to_file(MAIN_MENU_SCENE)
+			_back()
 		get_viewport().set_input_as_handled()
