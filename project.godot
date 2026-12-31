@@ -20,6 +20,10 @@ config/features=PackedStringArray("4.8", "GL Compatibility")
 run/max_fps=60
 boot_splash/bg_color=Color(0, 0, 0, 1)
 
+[autoload]
+
+InputSetup="*res://scripts/input_setup.gd"
+
 [display]
 
 window/size/viewport_width=1280
@@ -29,10 +33,6 @@ window/stretch/mode="canvas_items"
 [gui]
 
 theme/custom_font="res://theme/ui_font.tres"
-
-[autoload]
-
-InputSetup="*res://scripts/input_setup.gd"
 
 [rendering]
 

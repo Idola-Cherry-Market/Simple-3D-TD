@@ -1,0 +1,298 @@
+{
+	"desc": "在关卡编辑器中创建的关卡。",
+	"ground": [
+		{
+			"d": 10,
+			"h": 1,
+			"w": 15,
+			"x": -5,
+			"y": 0,
+			"z": 0
+		},
+		{
+			"d": 5,
+			"h": 1,
+			"w": 5,
+			"x": 1,
+			"y": 1,
+			"z": 1
+		},
+		{
+			"d": 3,
+			"h": 1,
+			"w": 3,
+			"x": 2,
+			"y": 1,
+			"z": 7
+		}
+	],
+	"id": "custom_1_2",
+	"markers": [
+		{
+			"dir": [
+				0,
+				0,
+				1
+			],
+			"kind": 3,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"voxel": [
+				8,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				1,
+				0,
+				0
+			],
+			"end": [
+				127.5,
+				15.0,
+				22.5
+			],
+			"kind": 1,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"start": [
+				127.5,
+				15.0,
+				112.5
+			],
+			"voxel": [
+				0,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				0,
+				0,
+				1
+			],
+			"kind": 0,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 3,
+			"round_group": "starter_3",
+			"round_start": 1,
+			"voxel": [
+				-4,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				1,
+				0,
+				0
+			],
+			"end": [
+				-52.5,
+				15.0,
+				112.5
+			],
+			"kind": 1,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"start": [
+				-52.5,
+				15.0,
+				22.5
+			],
+			"voxel": [
+				0,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				0,
+				0,
+				1
+			],
+			"kind": 2,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"voxel": [
+				-4,
+				0,
+				8
+			]
+		},
+		{
+			"dir": [
+				1,
+				0,
+				0
+			],
+			"end": [
+				67.5,
+				30.0,
+				127.5
+			],
+			"kind": 1,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"start": [
+				37.5,
+				30.0,
+				127.5
+			],
+			"voxel": [
+				0,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				0,
+				0,
+				1
+			],
+			"kind": 2,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"voxel": [
+				8,
+				0,
+				8
+			]
+		},
+		{
+			"dir": [
+				1,
+				0,
+				0
+			],
+			"end": [
+				30.0,
+				30.0,
+				127.5
+			],
+			"kind": 4,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"side": [
+				0,
+				0,
+				1
+			],
+			"start": [
+				-45.0,
+				15.0,
+				127.5
+			],
+			"voxel": [
+				0,
+				0,
+				0
+			]
+		},
+		{
+			"dir": [
+				1,
+				0,
+				0
+			],
+			"end": [
+				120.0,
+				15.0,
+				127.5
+			],
+			"kind": 4,
+			"mirror": false,
+			"normal": [
+				0,
+				1,
+				0
+			],
+			"round_count": 0,
+			"round_group": "",
+			"round_start": 1,
+			"side": [
+				0,
+				0,
+				1
+			],
+			"start": [
+				75.0,
+				30.0,
+				127.5
+			],
+			"voxel": [
+				0,
+				0,
+				0
+			]
+		}
+	],
+	"name": "自定义关卡 · custom_1_2",
+	"path": [],
+	"player_spawn": [
+		48.0,
+		217.5,
+		-37.5
+	],
+	"waves": []
+}

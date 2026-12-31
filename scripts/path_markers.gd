@@ -945,7 +945,9 @@ static func _ensure_node(nodes: Array[Dictionary], keys: Dictionary,
 		return int(keys[key])
 	if allow_near:
 		var best := -1
-		var best_dist := 1.0 * U  # 棱边与相邻面中心相差一个 LIFT，允许就近复用节点
+		# 只容忍同位置节点间的表面抬升差（LIFT ~0.41）；绝不把半格外的格中心吸过来，
+		# 否则斜坡端点会被替换成格中心，折线斜穿高台实心方块而被地形裁剪截断。
+		var best_dist := 0.1 * U
 		for i in nodes.size():
 			if (nodes[i]["normal"] as Vector3i) != normal:
 				continue

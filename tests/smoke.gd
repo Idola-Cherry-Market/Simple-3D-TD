@@ -7,6 +7,8 @@ const GameData := preload("res://scripts/game_data.gd")
 const LevelData := preload("res://scripts/level_data.gd")
 const SaveManager := preload("res://scripts/save_manager.gd")
 const CustomLevelStore := preload("res://scripts/custom_level_store.gd")
+const PathMarkers := preload("res://scripts/path_markers.gd")
+const VoxelOps := preload("res://scripts/voxel_ops.gd")
 const TEST_SAVE_PATH := "user://lspt_save_test.json"
 
 var _level: Node
@@ -36,6 +38,13 @@ func _ready() -> void:
 	_remove_file(TEST_SAVE_PATH)
 	SaveManager.set_save_path_override("")
 	CustomLevelStore.set_levels_dir_override("")
+	# 自制关卡 1.2：斜坡端点保留精确棱边坐标，敌人折线可连续从斜坡走上高台平面路
+	var c12 := CustomLevelStore.load_cfg("custom_1_2")
+	var c12_chain := PathMarkers.build_enemy_polyline(c12.get("markers", []))
+	var c12_clipped := PathMarkers.clip_polyline_outside_solids(c12_chain,
+		VoxelOps.voxels_from_boxes(c12.get("ground", [])))
+	print("RAMP_TO_PLANE chain=", c12_chain.size(), " clipped=", c12_clipped.size(),
+		" last=", c12_clipped[c12_clipped.size() - 1] if not c12_clipped.is_empty() else Vector3.ZERO)
 	for i in 4:
 		await get_tree().process_frame
 	print("SMOKE TEST PASSED")
