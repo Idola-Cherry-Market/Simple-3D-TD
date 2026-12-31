@@ -2,6 +2,7 @@ extends Node
 ## 关卡内容：波次队列、敌人生成与生命周期、波次奖励、胜负判定与血条朝向。
 
 const GameData := preload("res://scripts/game_data.gd")
+const TowerGrowth := preload("res://scripts/tower_growth.gd")
 const Enemy := preload("res://scripts/enemy.gd")
 const FlowLines := preload("res://scripts/flow_lines.gd")
 
@@ -128,18 +129,22 @@ func _on_enemy_heal_pulse(position: Vector3, radius: float, amount: float) -> vo
 
 
 func _check_wave_clear() -> void:
-	if not _host._wave_active:
+	if not _host._wave_active or _host._game_over or _host._lives <= 0:
 		return
 	if _host._spawn_queue.is_empty() and _host._enemies.is_empty():
 		_host._wave_active = false
 		if _host._wave_index > 0 and _host._wave_index % HERO_TOWER_WAVE_INTERVAL == 0:
 			_host._grant_hero_tower_charge()
-		if _pending_wave_reward > 0:
-			_host._change_money(_pending_wave_reward)
-			_host._show_notice("波次完成，奖励金钱 +%d" % _pending_wave_reward)
-			_pending_wave_reward = 0
-			_host._play("wave")
+		# 固定奖励独立于地图和加成，配置为零的回合以及最后一波也会发放。
+		var gold := TowerGrowth.WAVE_GOLD + maxi(0, _pending_wave_reward)
+		_pending_wave_reward = 0
+		_host._add_shared_xp(TowerGrowth.WAVE_XP)
+		_host._change_money(gold)
+		_host._show_notice("波次完成，金币 +%d，可分配经验 +%d" % [gold, TowerGrowth.WAVE_XP])
+		_host._play("wave")
 		_host._update_wave_button()
+		if _host._wave_index < _host._level_cfg["waves"].size():
+			_host._save_game()
 
 
 func _check_result() -> void:

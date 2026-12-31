@@ -38,6 +38,10 @@ var _tooltip_title: Label
 var _tooltip_desc: Label
 var _dir_row: HBoxContainer
 var _accent_color := ACCENT
+var _xp_label: Label
+var _xp_bar: ProgressBar
+var _allocate: Button
+var _displayed_level := 0
 
 
 func open(p_level: Node, p_tower: Node, p_on_close: Callable) -> void:
@@ -91,6 +95,7 @@ func open(p_level: Node, p_tower: Node, p_on_close: Callable) -> void:
 	outer.add_child(scroll)
 
 	_vbox = VBoxContainer.new()
+	_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_vbox.add_theme_constant_override("separation", 8)
 	scroll.add_child(_vbox)
 
@@ -104,6 +109,7 @@ func refresh_affordability() -> void:
 	## 金币变化后刷新升级按钮的可购买状态（不重建面板，避免打断悬停提示与滚动位置）。
 	if _vbox == null or _tower == null or not is_instance_valid(_tower):
 		return
+	refresh_shared_xp()
 	var grid := _vbox.get_node_or_null("UpgradeGrid")
 	if grid == null:
 		return
@@ -132,27 +138,56 @@ func refresh_affordability() -> void:
 
 
 func on_tower_experience_changed(tower: Node) -> void:
-	## 被打开面板的塔经验变化后刷新经验显示（不重建面板）。
+	## 只在升级时重算面板属性和被动，不打断玩家在下方的操作。
 	if tower != _tower:
 		return
 	_refresh_exp_row()
+	if _displayed_level != tower.get_exp_level():
+		_displayed_level = tower.get_exp_level()
+		var row := _vbox.get_node("StatsRow")
+		var index := row.get_index()
+		_vbox.remove_child(row)
+		row.queue_free()
+		row = _make_stats_row(tower)
+		_vbox.add_child(row)
+		_vbox.move_child(row, index)
+		_populate_stats_panel(tower)
+	elif _stats_panel.visible:
+		_populate_stats_panel(tower)
+
+
+func refresh_shared_xp() -> void:
+	if _allocate == null or not is_instance_valid(_tower):
+		return
+	var needed: float = _tower.get_xp_needed()
+	var available: float = _level._shared_xp
+	_allocate.disabled = needed <= 0.0 or available <= 0.0 or _level._game_over
+	if needed <= 0.0:
+		_allocate.text = "已满级 · 经验全部转入共享池"
+	elif available <= 0.0:
+		_allocate.text = "暂无可分配经验"
+	else:
+		_allocate.text = "分配 %.1f XP · 共有 %.1f" % [minf(available, needed), available]
+
+
+func _on_allocate_pressed() -> void:
+	if not is_instance_valid(_tower) or _tower.is_queued_for_deletion() or _level._game_over:
+		return
+	var cost: float = _tower.allocate_experience(_level._shared_xp)
+	if cost > 0.0:
+		_level._add_shared_xp(-cost)
+		_level._play("upgrade")
+		_level._save_game()
 
 
 func _refresh_exp_row() -> void:
-	if _vbox == null or _tower == null or not is_instance_valid(_tower):
+	if _xp_label == null or not is_instance_valid(_tower):
 		return
-	var row := _vbox.get_node_or_null("ExpRow")
-	if row == null:
-		return
-	var lv_label := row.find_child("ExpLevelLabel", true, false) as Label
-	if lv_label != null:
-		lv_label.text = "经验等级 %d   升级等级 %d" % [_tower.get_exp_level(), _total_route_levels(_tower)]
-	var xp_label := row.find_child("ExpXpLabel", true, false) as Label
-	if xp_label != null:
-		xp_label.text = "%d XP" % _tower.experience
-	var bar := row.find_child("ExpProgressBar", true, false) as ProgressBar
-	if bar != null:
-		bar.value = _tower.get_exp_progress() * 10.0
+	var needed: float = _tower.get_xp_needed()
+	var hint := "已满级" if needed <= 0.0 else "还需 %.1f XP" % needed
+	_xp_label.text = "Lv.%d · 路线 %d · %s" % [_tower.get_exp_level(), _total_route_levels(_tower), hint]
+	_xp_bar.value = _tower.get_exp_progress()
+	refresh_shared_xp()
 
 
 func refresh() -> void:
@@ -168,6 +203,7 @@ func refresh() -> void:
 		_title_label.text = tower.display_name
 
 	_vbox.add_child(_make_exp_row(tower))
+	_refresh_exp_row()
 	_vbox.add_child(_make_stats_row(tower))
 	_vbox.add_child(_make_config_row(tower))
 
@@ -194,40 +230,33 @@ func refresh() -> void:
 
 
 func _make_exp_row(tower) -> Control:
-	## Infinitode 2 式经验等级/升级等级与经验条。
 	var row := VBoxContainer.new()
 	row.name = "ExpRow"
 	row.add_theme_constant_override("separation", 3)
-	var line := HBoxContainer.new()
-	var lv_label := Label.new()
-	lv_label.name = "ExpLevelLabel"
-	lv_label.text = "经验等级 %d   升级等级 %d" % [tower.get_exp_level(), _total_route_levels(tower)]
-	lv_label.add_theme_font_size_override("font_size", 14)
-	lv_label.add_theme_color_override("font_color", ACCENT)
-	lv_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	line.add_child(lv_label)
-	var xp_label := Label.new()
-	xp_label.name = "ExpXpLabel"
-	xp_label.text = "%d XP" % tower.experience
-	xp_label.add_theme_font_size_override("font_size", 13)
-	xp_label.add_theme_color_override("font_color", TEXT_MUTED)
-	line.add_child(xp_label)
-	row.add_child(line)
-
-	var bar := ProgressBar.new()
-	bar.name = "ExpProgressBar"
-	bar.min_value = 0.0
-	bar.max_value = 10.0
-	bar.value = tower.get_exp_progress() * 10.0
-	bar.show_percentage = false
-	bar.custom_minimum_size = Vector2(0, 10)
+	_displayed_level = tower.get_exp_level()
+	_xp_label = Label.new()
+	_xp_label.name = "ExpLevelLabel"
+	_xp_label.add_theme_font_size_override("font_size", 14)
+	_xp_label.add_theme_color_override("font_color", ACCENT)
+	row.add_child(_xp_label)
+	_xp_bar = ProgressBar.new()
+	_xp_bar.name = "ExpProgressBar"
+	_xp_bar.max_value = 1.0
+	_xp_bar.step = 0.001
+	_xp_bar.show_percentage = false
+	_xp_bar.custom_minimum_size = Vector2(0, 10)
 	var bg_style := StyleBoxFlat.new()
 	bg_style.bg_color = Color(0.12, 0.15, 0.21)
-	bar.add_theme_stylebox_override("background", bg_style)
+	_xp_bar.add_theme_stylebox_override("background", bg_style)
 	var fill_style := StyleBoxFlat.new()
 	fill_style.bg_color = Color(0.30, 0.95, 0.45)
-	bar.add_theme_stylebox_override("fill", fill_style)
-	row.add_child(bar)
+	_xp_bar.add_theme_stylebox_override("fill", fill_style)
+	row.add_child(_xp_bar)
+	_allocate = _tech_button("", Vector2(0, 34), 14, FRAME, TEXT_MAIN)
+	_allocate.name = "AllocateExperience"
+	_allocate.tooltip_text = "每次最多补到下一级。每级提升 5% 伤害和 2% 攻速，并强化被动。"
+	_allocate.pressed.connect(_on_allocate_pressed)
+	row.add_child(_allocate)
 	return row
 
 
@@ -239,6 +268,13 @@ func _make_stats_row(tower) -> Control:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 3)
 	box.add_child(col)
+	var passive := Label.new()
+	passive.name = "Passive"
+	passive.text = tower.get_passive_text()
+	passive.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	passive.add_theme_font_size_override("font_size", 13)
+	passive.add_theme_color_override("font_color", Color(0.54, 0.92, 0.82))
+	col.add_child(passive)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 8)
@@ -259,6 +295,7 @@ func _make_stats_row(tower) -> Control:
 	var summary := Label.new()
 	summary.name = "ConfigSummary"
 	summary.text = _config_summary(tower)
+	summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	summary.add_theme_font_size_override("font_size", 12)
 	summary.add_theme_color_override("font_color", TEXT_MUTED)
 	col.add_child(summary)
@@ -522,7 +559,7 @@ func _populate_stats_panel(tower) -> void:
 		["占格 / 高度", "%d×%d U / %d U" % [int(fp[0]), int(fp[1]), int(tower.spec["height"])]],
 		["建造价格", str(tower.get_build_price())],
 		["已投入", str(int(tower.total_invested))],
-		["经验", "%d（等级 %d）" % [tower.experience, tower.get_exp_level()]],
+		["经验", "%.1f（等级 %d）" % [tower.experience, tower.get_exp_level()]],
 		["出售返还", str(tower.get_refund_value())],
 		["路线等级", " / ".join(_int_array_to_strings(tower.route_levels))],
 		["锁定目标", tower.get_target_strategy_name()

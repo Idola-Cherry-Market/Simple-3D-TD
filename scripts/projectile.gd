@@ -103,7 +103,12 @@ func _update_homing(delta: float) -> void:
 		return
 	_prev_pos = global_position
 	var to_target: Vector3 = target.get_center() - global_position
+	if to_target.length_squared() <= 1e-8 and not _hit_ids.has(target.get_instance_id()):
+		_resolve_hit(target, 1.0)
+		return
 	var desired: Vector3 = to_target.normalized()
+	if desired == Vector3.ZERO:
+		desired = _direction
 	var angle := _direction.angle_to(desired)
 	var max_turn := MAX_TURN_RATE * delta
 	if angle > max_turn:
@@ -116,7 +121,7 @@ func _update_homing(delta: float) -> void:
 		_direction = desired
 	global_position += _direction * speed * delta
 	_face_direction()
-	if HitVolume.segment_hits(_prev_pos, global_position, target, PROJECTILE_RADIUS):
+	if not _hit_ids.has(target.get_instance_id()) and HitVolume.segment_hits(_prev_pos, global_position, target, PROJECTILE_RADIUS):
 		_resolve_hit(target, 1.0)
 		return
 	_try_hit_nearby()
@@ -160,6 +165,8 @@ func _sweep_piercing() -> void:
 		if _finished:
 			return
 		var enemy: Node3D = entry["enemy"]
+		if _hit_ids.has(enemy.get_instance_id()):
+			continue  # 同一帧中可能已经被上一击的溅射击中
 		_hit_count += 1
 		_resolve_hit(enemy, pow(pierce_attenuation, float(_hit_count - 1)))
 
@@ -178,10 +185,15 @@ func _fire_instant() -> void:
 	hits.sort_custom(func(a, b): return float(a["t"]) < float(b["t"]))
 	var allow := 1 + _pierce_left
 	var end_point: Vector3 = target.get_center() if target != null and is_instance_valid(target) else scan_end
-	for i in mini(hits.size(), allow):
-		var enemy: Node3D = hits[i]["enemy"]
+	for hit in hits:
+		if _hit_count >= allow:
+			break
+		var enemy: Node3D = hit["enemy"]
+		if _hit_ids.has(enemy.get_instance_id()):
+			continue
 		_hit_ids.append(enemy.get_instance_id())
-		var scale: float = pow(pierce_attenuation, float(i))
+		var scale: float = pow(pierce_attenuation, float(_hit_count))
+		_hit_count += 1
 		_apply_hit_effects(enemy, scale)
 		end_point = enemy.get_center()
 	_build_trace_visual(global_position, end_point)
@@ -240,8 +252,9 @@ func _resolve_hit(enemy: Node3D, damage_scale: float) -> void:
 
 
 func _apply_hit_effects(enemy: Node3D, damage_scale: float, play_sound: bool = true) -> void:
-	enemy.take_damage(damage * damage_scale, tower_colors, shape_bonus)
-	_credit_damage(enemy)
+	if enemy.is_queued_for_deletion():
+		return
+	_damage_enemy(enemy, damage_scale)
 	var slow: Dictionary = behaviors.get("slow", {})
 	if float(slow.get("factor", 0.0)) > 0.0 and enemy.has_method("apply_slow"):
 		enemy.apply_slow(float(slow["factor"]), float(slow.get("duration", 2.0)))
@@ -252,15 +265,16 @@ func _apply_hit_effects(enemy: Node3D, damage_scale: float, play_sound: bool = t
 	var splash_radius := float(behaviors.get("splash", 0.0))
 	if splash_radius > 0.0 and _enemies_provider.is_valid():
 		var hit_pos: Vector3 = enemy.get_center()
-		for other in _enemies_provider.call():
+		# 死亡或分裂会同步改动关卡敌人表，以命中时的快照结算这次爆炸。
+		var nearby: Array = _enemies_provider.call().duplicate()
+		for other in nearby:
 			if not is_instance_valid(other) or other == enemy or _hit_ids.has(other.get_instance_id()):
 				continue
 			var coverage := HitVolume.explosion_coverage(hit_pos, splash_radius, other)
 			if coverage <= 0.0:
 				continue
 			_hit_ids.append(other.get_instance_id())
-			other.take_damage(damage * damage_scale * coverage, tower_colors, shape_bonus)
-			_credit_damage(other)
+			_damage_enemy(other, damage_scale * coverage)
 
 	if _chain_left > 0 and _enemies_provider.is_valid():
 		var next_enemy := _find_chain_target(enemy)
@@ -269,7 +283,7 @@ func _apply_hit_effects(enemy: Node3D, damage_scale: float, play_sound: bool = t
 			var chained = get_script().new()
 			chained.projectile_type = TYPE_HOMING
 			chained.speed = speed * CHAIN_SPEED_MULTIPLIER
-			chained.damage = damage * damage_scale
+			chained.damage = damage * damage_scale * float(behaviors.get("chain_scale", 1.0))
 			chained.tower_colors = tower_colors
 			chained.shape_bonus = shape_bonus
 			chained.behaviors = behaviors.duplicate(true)
@@ -290,7 +304,7 @@ func _find_chain_target(from_enemy: Node3D) -> Node3D:
 	var best_dist := CHAIN_RADIUS_U * cell_size
 	var origin: Vector3 = from_enemy.get_center()
 	for enemy in _enemies_provider.call():
-		if not is_instance_valid(enemy) or _hit_ids.has(enemy.get_instance_id()):
+		if not is_instance_valid(enemy) or enemy == from_enemy or _hit_ids.has(enemy.get_instance_id()):
 			continue
 		var dist := origin.distance_to(enemy.get_center())
 		if dist < best_dist:
@@ -299,8 +313,28 @@ func _find_chain_target(from_enemy: Node3D) -> Node3D:
 	return best
 
 
-func _credit_damage(enemy: Node3D) -> void:
-	var dealt := float(enemy.get("last_damage_taken"))
+func _damage_enemy(enemy: Node3D, scale_factor: float) -> void:
+	# 以实际命中的敌人为准，逐个判断穿透、溅射、弹射和光束的条件被动。
+	if enemy.is_queued_for_deletion() or enemy.health <= 0.0:
+		return
+	if behaviors.has("execute") and enemy.health <= enemy.max_health * 0.5:
+		scale_factor *= 1.0 + float(behaviors["execute"])
+	if behaviors.has("anti_air") and enemy.has_trait("flying"):
+		scale_factor *= 1.0 + float(behaviors["anti_air"])
+	if behaviors.has("anti_shield") and enemy.shield > 0.0:
+		scale_factor *= 1.0 + float(behaviors["anti_shield"])
+	if behaviors.has("multi_color") and enemy.colors.size() > 1:
+		scale_factor *= 1.0 + float(behaviors["multi_color"])
+	if behaviors.has("long_shot") and _start_pos.distance_to(enemy.get_center()) >= 8.0 * cell_size:
+		scale_factor *= 1.0 + float(behaviors["long_shot"])
+	if behaviors.has("close_strike") and _start_pos.distance_to(enemy.get_center()) <= 3.0 * cell_size:
+		scale_factor *= 1.0 + float(behaviors["close_strike"])
+	var before := float(enemy.health) + float(enemy.shield)
+	enemy.take_damage(damage * scale_factor, tower_colors, shape_bonus)
+	# 以实际损失计算经验，不把过量伤害或已死亡目标的上一次受击重复计入。
+	var dealt := before - maxf(0.0, float(enemy.health)) - float(enemy.shield)
+	if dealt <= 0.0:
+		return
 	if source_tower != null and is_instance_valid(source_tower):
 		if source_tower.has_method("add_damage_dealt"):
 			source_tower.add_damage_dealt(dealt)
@@ -363,21 +397,24 @@ func _build_bolt_visual() -> void:
 	add_child(mesh_instance)
 
 
-func _span_visual(a: Vector3, b: Vector3, thickness: float, alpha: float) -> MeshInstance3D:
-	## 用局部 -Z 朝向 a→b 的细长条显示射线/光束，长度按 Z 轴缩放。
+static func _span_transform(a: Vector3, b: Vector3) -> Transform3D:
+	# 零距离命中仍给出有效朝向，缩放局部 Z 轴，保持斜射光束连接两个端点。
 	var delta := b - a
-	var length := maxf(0.01, delta.length())
+	var dir := delta.normalized() if delta.length_squared() > 1e-8 else Vector3.FORWARD
+	var up := Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.99 else Vector3.FORWARD
+	var basis := Basis.looking_at(dir, up)
+	basis.z *= maxf(0.01, delta.length())
+	return Transform3D(basis, (a + b) * 0.5)
+
+
+func _span_visual(a: Vector3, b: Vector3, thickness: float, alpha: float) -> MeshInstance3D:
 	var box := BoxMesh.new()
 	box.size = Vector3(thickness, thickness, 1.0)
 	var inst := MeshInstance3D.new()
 	inst.mesh = box
 	inst.material_override = _make_material(alpha)
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var dir := delta / length
-	var up := Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.99 else Vector3.FORWARD
-	var basis := Basis().looking_at(dir, up)
-	basis = basis.scaled(Vector3(1.0, 1.0, length))
-	inst.transform = Transform3D(basis, (a + b) * 0.5)
+	inst.transform = _span_transform(a, b)
 	if inst.get_parent() == null:
 		var parent := get_parent()
 		if parent != null:
@@ -399,10 +436,4 @@ func _update_beam_visual(end_point: Vector3) -> void:
 	if _beam_visual == null:
 		_beam_visual = _span_visual(global_position, end_point, BEAM_RADIUS * 1.2, 0.75)
 		return
-	var delta := end_point - global_position
-	var length := maxf(0.01, delta.length())
-	var dir := delta / length
-	var up := Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.99 else Vector3.FORWARD
-	var basis := Basis().looking_at(dir, up)
-	basis = basis.scaled(Vector3(1.0, 1.0, length))
-	_beam_visual.transform = Transform3D(basis, (global_position + end_point) * 0.5)
+	_beam_visual.transform = _span_transform(global_position, end_point)

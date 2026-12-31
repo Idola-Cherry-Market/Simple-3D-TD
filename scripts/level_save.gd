@@ -59,6 +59,7 @@ func save_game(show_notice: bool = false) -> void:
 			"route_roles": t.route_roles.duplicate(),
 			"total_invested": t.total_invested,
 			"damage_dealt": t.damage_dealt,
+			"experience": t.experience,
 			"target_strategy": int(t.target_strategy),
 			"fixed_dir_index": int(t.fixed_dir_index),
 			"muzzle_kind": int(t.muzzle_kind),
@@ -71,6 +72,13 @@ func save_game(show_notice: bool = false) -> void:
 		"wave_index": maxi(0, _host._wave_index - (1 if _host._wave_active else 0)),
 		"speed_index": _host._speed_option_index,
 		"hero_tower_charges": _host._hero_tower_charges,
+		"hero_id": _host._hero.hero_id,
+		"hero_level": _host._hero.level,
+		"hero_cooldowns": _host._hero.cooldown_state(),
+		"shared_xp": _host._shared_xp,
+		"pressure": _host._save_data.pressure,
+		"bonus_config": _host._save_data.bonus_config,
+		"stats": _host._mission_tracker.stats,
 		"flow_line": _host._flow_line,
 		"towers": towers_state
 	}, latest)
@@ -105,13 +113,16 @@ func load_game() -> void:
 	_host._spawn_queue.clear()
 	_host._wave_active = false
 	_host._game_over = false
-	if _host._ui._result_label != null:
-		_host._ui._result_label.visible = false
+	_host._ui.clear_result()
 	_host._money = int(state.get("money", 200))
 	_host._lives = int(state.get("lives", 5))
 	_host._wave_index = clampi(int(state.get("wave_index", 0)), 0, _host._level_cfg["waves"].size())
 	_host._speed_option_index = clampi(int(state.get("speed_index", _host._speed_option_index)), 0, SPEED_OPTIONS.size() - 1)
-	_host._hero_tower_charges = clampi(int(state.get("hero_tower_charges", 1)), 0, 3)
+	_host._hero_tower_charges = int(state.hero_tower_charges)
+	_host._hero.restore(state.hero_id, int(state.hero_level), state.hero_cooldowns)
+	_host._shared_xp = float(state.shared_xp)
+	_host._mission_tracker.setup(_host, _host._lives)
+	_host._mission_tracker.stats = state.stats.duplicate(true)
 	Engine.time_scale = SPEED_OPTIONS[_host._speed_option_index]
 	var towers_state: Array = state.get("towers", [])
 	for ts in towers_state:
